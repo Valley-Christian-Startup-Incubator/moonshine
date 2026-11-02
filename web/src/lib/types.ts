@@ -44,6 +44,33 @@ export const CHECK_MODE_OVERHEAD: Record<CheckMode, [number, number]> = {
 export function checkMode(v: unknown): CheckMode {
 	return CHECK_MODES.includes(v as CheckMode) ? (v as CheckMode) : 'strict';
 }
+/**
+ * How a Train + evaluate job grades held-out answers (scripts/train_eval.py decide_grading):
+ * exact = the Teacher checks the final answer (strict data); rubric = the Teacher grades answer quality 1-5
+ * against the reference and the program's rules (quality/off data). Reports without "grading" are exact.
+ */
+export const GRADING_METHODS = ['exact', 'rubric'] as const;
+export type GradingMethod = (typeof GRADING_METHODS)[number];
+export const GRADING_LABELS: Record<GradingMethod, string> = {
+	exact: 'Final answer correct',
+	rubric: 'Answer quality (Teacher-graded)'
+};
+export const GRADING_HELP: Record<GradingMethod, string> = {
+	exact: 'Exact final-answer grading: an answer counts only if its final answer matches the answer key (right for math, science and facts).',
+	rubric: 'Teacher rubric grading: open-ended answers (coaching, conversation) are scored 1–5 against the reference answer and your PROMPT’s role, scope and rules; 4 or 5 is a pass.'
+};
+export const GRADING_SOURCE_LABELS: Record<string, string> = {
+	param: 'set on the job',
+	dataset: 'answer-check mode saved in the uploaded data',
+	source_job: 'answer-check mode of the Generate job the data came from',
+	auto: 'auto-detected from the answer key',
+	default: 'default',
+	legacy: 'graded before grading methods existed'
+};
+export function gradingMethod(v: unknown): GradingMethod {
+	const m = (v as { method?: unknown } | null | undefined)?.method ?? v;
+	return m === 'rubric' ? 'rubric' : 'exact';
+}
 /** Default for a PROMPT: its "ANSWER CHECK: strict|quality|off" line (interview meta-prompt), else a heuristic, else strict. */
 export function suggestCheckMode(prompt: string): CheckMode {
 	const m = /ANSWER\s*CHECK\s*:\s*\**\s*(strict|quality|off)/i.exec(prompt || '');

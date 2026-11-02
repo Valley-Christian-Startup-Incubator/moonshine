@@ -1,5 +1,6 @@
 /**
- * Rules-based tips for raising the "Final answer correct" score of a Train + evaluate job.
+ * Rules-based tips for raising the headline score of a Train + evaluate job: "Final answer correct" (exact grading)
+ * or "Answer quality (Teacher-graded)" pass rate (rubric grading); report.grading decides which, absent = exact.
  * Pure function of the job's own numbers (eval_report.json + validation-loss curve), so it
  * works for every finished train job without extra files.
  */
@@ -14,7 +15,12 @@ export interface AdviceTip {
 	priority: number;
 }
 
+import { GRADING_LABELS, gradingMethod, type GradingMethod } from './types';
+
 export interface AdviceSummary {
+	/** Grading method of the headline metric and its label (never mix exact and rubric numbers). */
+	method: GradingMethod;
+	metricLabel: string;
 	grade: string | null;
 	baseGrade: string | null;
 	trainedPct: string | null;
@@ -66,6 +72,8 @@ export function computeAdvice(
 	const base = num(report.untrained?.accuracy);
 	const trained = num(report.trained?.accuracy);
 	if (base == null || trained == null) return null;
+	const method = gradingMethod(report.grading);
+	const metricLabel = GRADING_LABELS[method];
 	const change = trained - base;
 	const changePts = change * 100;
 	const rBase = num(report.untrained?.avg_reasoning_score);
@@ -128,7 +136,7 @@ export function computeAdvice(
 			title: 'Accuracy went down: check the answer key and question variety',
 			action:
 				'Open the Example answers and the Evaluation report and look for questions where the Teacher’s reference answer is wrong or ambiguous; drop or fix those, and generate questions that cover more varied topics and formats.',
-			why: `Final answer correct went from ${pct(base)} to ${pct(trained)} (${pts(changePts)}, ${report.untrained?.correct ?? '?'} → ${report.trained?.correct ?? '?'} of ${n0(nEval)}).${withinNoise ? ` On ${n0(nEval)} questions a change under about ${noisePts!.toFixed(1)} points is within noise, so treat this as “no real change” rather than a real loss.` : ''}`,
+			why: `${method === 'rubric' ? `${metricLabel} pass rate` : metricLabel} went from ${pct(base)} to ${pct(trained)} (${pts(changePts)}, ${report.untrained?.correct ?? '?'} → ${report.trained?.correct ?? '?'} of ${n0(nEval)}).${withinNoise ? ` On ${n0(nEval)} questions a change under about ${noisePts!.toFixed(1)} points is within noise, so treat this as “no real change” rather than a real loss.` : ''}`,
 			priority: 90
 		});
 	}
@@ -222,7 +230,9 @@ export function computeAdvice(
 			id: 'reasoning',
 			title: 'Ask the Teacher for fuller worked reasoning',
 			action:
-				'The Student copies the length and style of the training answers. Change the question-generation prompt so every completion shows its full worked reasoning before the final answer, then regenerate.',
+				method === 'rubric'
+					? 'The Student copies the length and style of the training answers. Change the question-generation prompt so every completion is complete and specific (the points a good coach would cover), then regenerate.'
+					: 'The Student copies the length and style of the training answers. Change the question-generation prompt so every completion shows its full worked reasoning before the final answer, then regenerate.',
 			why: `Average reasoning score fell from ${rBase.toFixed(2)} to ${rTrained.toFixed(2)} (out of 5) after training; the training completions are probably shorter than the base model’s own explanations.`,
 			priority: 66
 		});
@@ -251,6 +261,8 @@ export function computeAdvice(
 
 	tips.sort((a, b) => b.priority - a.priority);
 	return {
+		method,
+		metricLabel,
 		grade: letterGrade(trained),
 		baseGrade: letterGrade(base),
 		trainedPct: pct(trained),

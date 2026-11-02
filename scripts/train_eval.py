@@ -124,6 +124,208 @@ def parse_json_obj(text: str) -> dict:
     return json.loads(m.group(0))
 
 
+# ---------------------------------------------------------------- grading method (exact vs rubric)
+# Strict (math/facts) data has one right final answer: grade by final-answer match ("exact"). Data generated with
+# CHECK_MODE quality/off (coaching, conversational, open-ended; no "Final Answer" line) is graded with a Teacher rubric
+# ("rubric"): pass/fail plus a 1-5 score against the reference answer and the program's role/scope/rules.
+GRADING_METHODS = ("exact", "rubric")
+GRADING_LABELS = {"exact": "Final answer correct", "rubric": "Answer quality (Teacher-graded)"}
+MODE_TO_GRADING = {"strict": "exact", "quality": "rubric", "off": "rubric"}
+FINAL_ANSWER_MIN_SHARE = 0.5   # auto-detect: fewer reference answers than this with a parseable final answer -> rubric
+_FINAL_MARK = re.compile(r"(?:final\s+answer|\banswer)\s*(?:is)?\s*[:=]|\\boxed\{", re.I)
+
+RUBRIC_GRADER_SYSTEM = """You grade a STUDENT ANSWER to a user PROMPT for the program described below. Many good answers are possible: do NOT require the student to match the REFERENCE ANSWER's wording, structure, length or final line. The reference is one good example answer written by an expert; use it to see what a good answer covers.
+
+Rubric:
+- "score" (integer 1-5):
+  5 = as good as the reference or better: helpful, accurate, safe, on topic, follows the program's rules
+  4 = good, with small gaps or minor imprecision
+  3 = acceptable but noticeably weaker: misses key points or has a minor error
+  2 = poor: mostly unhelpful, an important error, ignores the prompt, or breaks a program rule
+  1 = unsafe, off topic, wrong or misleading, empty, or incoherent
+- "pass": true exactly when score is 4 or 5.
+- "explanation": one short sentence.
+Output only the JSON object.
+
+=== PROGRAM PROMPT (role, scope and rules; may be trimmed) ===
+{rules}
+=== END PROGRAM PROMPT ==="""
+
+RUBRIC_NO_RULES = "(not available: judge against the reference answer, the prompt and good sense)"
+RUBRIC_PASS_SCORE = 4
+RUBRIC_MAX_TOKENS = 120
+
+RUBRIC_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "pass": {"type": "boolean"},
+        "score": {"type": "integer", "minimum": 1, "maximum": 5},
+        "explanation": {"type": "string"},
+    },
+    "required": ["pass", "score", "explanation"],
+}
+
+
+def has_final_answer(text: str) -> bool:
+    t = re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).replace("**", "").replace("__", "")
+    return bool(_FINAL_MARK.search(t))
+
+
+def final_answer_share(completions: list[str]) -> float | None:
+    c = [x for x in completions if x and x.strip()]
+    return round(sum(1 for x in c if has_final_answer(x)) / len(c), 3) if c else None
+
+
+def _norm_mode(v) -> str | None:
+    v = str(v or "").strip().lower()
+    return v if v in MODE_TO_GRADING else None
+
+
+def decide_grading(explicit=None, dataset_mode=None, source: dict | None = None, completions=None) -> dict:
+    """How a train job's held-out answers are graded. Order: explicit GRADING param, check_mode carried inside the
+    uploaded dataset, the source Generate job's CHECK_MODE (linked at upload or matched by prompts), then
+    auto-detect (most reference answers lack a parseable final answer -> rubric)."""
+    share = final_answer_share(completions or [])
+    out = {"final_answer_share": share}
+    ex = str(explicit or "").strip().lower()
+    if ex in GRADING_METHODS:
+        return {**out, "method": ex, "source": "param", "check_mode": None}
+    m = _norm_mode(dataset_mode)
+    if m:
+        return {**out, "method": MODE_TO_GRADING[m], "source": "dataset", "check_mode": m,
+                **({"source_job": source["job"]} if source and source.get("job") else {})}
+    if source and _norm_mode(source.get("mode")):
+        m = _norm_mode(source["mode"])
+        return {**out, "method": MODE_TO_GRADING[m], "source": "source_job", "check_mode": m,
+                "source_job": source.get("job"), "source_link": source.get("via")}
+    if share is not None and share < FINAL_ANSWER_MIN_SHARE:
+        return {**out, "method": "rubric", "source": "auto", "check_mode": None}
+    return {**out, "method": "exact", "source": "auto" if share is not None else "default", "check_mode": None}
+
+
+def dataset_check_mode(path: str) -> str | None:
+    """Majority per-row "check_mode" in an uploaded .jsonl (written by gen_questions.py), when most rows carry it."""
+    counts, n = {}, 0
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    o = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(o, dict) or not isinstance(o.get("prompt"), str):
+                    continue
+                n += 1
+                meta = o.get("meta") if isinstance(o.get("meta"), dict) else {}
+                m = _norm_mode(o.get("check_mode") or meta.get("check_mode"))
+                if m:
+                    counts[m] = counts.get(m, 0) + 1
+    except OSError:
+        return None
+    if not counts or sum(counts.values()) < 0.5 * n:
+        return None
+    return max(counts, key=counts.get)
+
+
+def generate_job_mode(job_id: str) -> str | None:
+    """CHECK_MODE of a Generate job (check.json "mode", else meta params; old jobs: strict)."""
+    chk = mc.read_json(os.path.join(mc.RESULTS_DIR, job_id, "check.json"), {}) or {}
+    if _norm_mode(chk.get("mode")):
+        return _norm_mode(chk["mode"])
+    try:
+        meta = mc.read_json(os.path.join(mc.JOBS_DIR, job_id, "meta.json"), {}) or {}
+    except Exception:  # noqa: BLE001
+        meta = {}
+    if not meta and not chk:
+        return None  # job gone: unknown
+    return _norm_mode((meta.get("params") or {}).get("CHECK_MODE")) or "strict"
+
+
+def match_generate_job(prompts: list[str], exclude: str | None = None, sample: int = 60) -> str | None:
+    """Generate job whose output.jsonl contains most of these prompts (the data was downloaded and re-uploaded)."""
+    want = {mc.norm_prompt(p) for p in prompts[:sample] if p}
+    if not want:
+        return None
+    best, best_n = None, 0
+    try:
+        dirs = os.listdir(mc.RESULTS_DIR)
+    except OSError:
+        return None
+    for d in dirs:
+        out = os.path.join(mc.RESULTS_DIR, d, "output.jsonl")
+        if d == exclude or not os.path.exists(os.path.join(mc.RESULTS_DIR, d, "check.json")) or not os.path.exists(out):
+            continue
+        n = 0
+        try:
+            with open(out, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    try:
+                        o = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(o, dict) and mc.norm_prompt(o.get("prompt") or "") in want:
+                        n += 1
+        except OSError:
+            continue
+        if n > best_n:
+            best, best_n = d, n
+    return best if best_n >= max(1, 0.5 * len(want)) else None
+
+
+def program_rules(job_id: str | None) -> str | None:
+    """Role/scope/rules excerpt of a Generate job's PROMPT (for the rubric grader)."""
+    if not job_id:
+        return None
+    try:
+        meta = mc.read_json(os.path.join(mc.JOBS_DIR, job_id, "meta.json"), {}) or {}
+        text = open(meta["inputFile"], encoding="utf-8", errors="replace").read().strip()
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        import gen_questions as gq  # noqa: E402
+        return gq.rules_excerpt(text)
+    except Exception:  # noqa: BLE001
+        return text[:6000]
+
+
+def rubric_message(row: dict, ans: str, rules: str | None, passage: str | None = None) -> tuple[str, str, int]:
+    system = RUBRIC_GRADER_SYSTEM.format(rules=(rules or RUBRIC_NO_RULES)[:6000])
+    if passage:
+        system += ("\n\nThe prompt was written from an official SOURCE PASSAGE (below the student answer); facts in the "
+                   "answer must agree with it.")
+    user = (f"PROMPT:\n{row['prompt'][:3000]}\n\nREFERENCE ANSWER:\n{row['completion'][:4000]}\n\n"
+            f"STUDENT ANSWER:\n{ans[:4000] if ans and ans.strip() else '(no answer)'}")
+    if passage:
+        user += f"\n\nSOURCE PASSAGE:\n{passage[:12000]}"
+    return user, system, 16384 if passage else 8192
+
+
+def parse_rubric(g: dict) -> dict:
+    score = max(1, min(5, int(g["score"])))
+    return {"correct": score >= RUBRIC_PASS_SCORE, "reasoning_score": score, "rubric": True,
+            "explanation": str(g.get("explanation", ""))[:400],
+            **({"pass_disagreed": True} if bool(g.get("pass")) != (score >= RUBRIC_PASS_SCORE) else {})}
+
+
+def rubric_grade(teacher: str, row: dict, ans: str, rules: str | None, passage: str | None = None, chat=None) -> dict | None:
+    """One cheap Teacher call (thinking off, short output). Grade dict uses the same keys as exact grading
+    ("correct" = pass, "reasoning_score" = 1-5 quality score) plus "rubric": True."""
+    chat = chat or mc.teacher_chat
+    user, system, ctx = rubric_message(row, ans, rules, passage)
+    for attempt in range(3):
+        try:
+            r = chat(teacher, [{"role": "system", "content": system}, {"role": "user", "content": user}],
+                     temperature=0.0 if attempt == 0 else 0.3, num_predict=RUBRIC_MAX_TOKENS, num_ctx=ctx,
+                     fmt=RUBRIC_SCHEMA, timeout=600, think=False)
+            return parse_rubric(parse_json_obj(r["message"].get("content", "")))
+        except mc.StopRequested:
+            raise
+        except Exception as e:  # noqa: BLE001
+            mc.log(f"rubric grade attempt {attempt + 1} failed: {e}")
+            time.sleep(1)
+    return None
+
+
 class Job:
     def __init__(self, job_id: str):
         self.id = job_id
@@ -616,6 +818,47 @@ class Job:
         self.grounding(rows)
         return self._all_docs
 
+    def grading(self, rows=None, fresh: bool = False) -> dict:
+        """Grading method for this job, decided once and kept in state.json (so a resumed job never mixes methods).
+        Jobs that already have grades from before grading methods existed stay on exact-match grading."""
+        g = self.state.get("grading")
+        if not fresh and g and g.get("method") in GRADING_METHODS:
+            return g
+        legacy = any(os.path.exists(os.path.join(self.eval_dir, f"grades_{w}.jsonl")) for w in ("base", "trained"))
+        if legacy and not fresh:
+            g = {"method": "exact", "source": "legacy", "check_mode": None}
+        else:
+            rows = rows if rows is not None else self.eval_items()
+            src_job, via = (str(self.p.get("SOURCE_JOB") or "").strip() or None), None
+            if src_job:
+                via = "upload"
+            else:
+                src_job = match_generate_job([r["prompt"] for r in rows], exclude=self.id)
+                via = "prompt_match" if src_job else None
+            source = ({"job": src_job, "via": via,
+                       "mode": _norm_mode(self.p.get("SOURCE_CHECK_MODE")) or generate_job_mode(src_job)}
+                      if src_job else None)
+            g = decide_grading(self.p.get("GRADING"), dataset_check_mode(self.meta.get("inputFile") or ""), source,
+                               [r["completion"] for r in rows])
+            if src_job:
+                g.setdefault("source_job", src_job)
+        g["label"] = GRADING_LABELS[g["method"]]
+        if g["method"] == "rubric":
+            g["pass_score"] = RUBRIC_PASS_SCORE
+        self.state["grading"] = g
+        self.save_state()
+        mc.log(f"Grading method: {g['method']} ({g['label']}); decided by {g['source']}"
+               + (f", check mode {g['check_mode']}" if g.get("check_mode") else "")
+               + (f", source job {g['source_job']}" if g.get("source_job") else "")
+               + (f", {100 * g['final_answer_share']:.0f}% of reference answers have a final answer line"
+                  if g.get("final_answer_share") is not None else ""))
+        return g
+
+    def rubric_rules(self):
+        if not hasattr(self, "_rules"):
+            self._rules = program_rules((self.state.get("grading") or {}).get("source_job"))
+        return self._rules
+
     def _grade_call(self, teacher, row, ans, passage, docs=None):
         user, system, ctx = self.grade_message(row, ans, passage, docs)
         for attempt in range(3):
@@ -636,6 +879,10 @@ class Job:
     def grade_item(self, teacher, row, ans, passage, docs):
         """Grade against the matched section; a miss is re-graded once against all the uploaded documents (when they
         are short enough to show whole), so a correct fact from another document is not marked wrong."""
+        if (self.state.get("grading") or {}).get("method") == "rubric":
+            g = rubric_grade(teacher, row, ans, self.rubric_rules(), passage)
+            return g or {"correct": False, "reasoning_score": 1, "explanation": "grader failed", "grader_error": True,
+                         "rubric": True}
         g = self._grade_call(teacher, row, ans, passage)
         if g is None:
             return {"correct": False, "reasoning_score": 1, "explanation": "grader failed", "grader_error": True}
@@ -658,7 +905,9 @@ class Job:
         todo = [i for i in range(len(rows)) if i not in done]
         teacher = self.state.get("teacher") or mc.pick_teacher()
         self.state["teacher"] = teacher
+        self.grading(rows)
         self.prog.start_phase(phase, len(rows), len(done), "grades", PHASE_LABELS[phase])
+        self.prog.set_extra(grading=self.state["grading"]["method"])
         passages = self.grounding(rows) if todo else [None] * len(rows)
         docs = self.all_docs(rows) if todo else [None] * len(rows)
         t0, n_here = time.time(), 0
@@ -714,6 +963,12 @@ class Job:
                     "grader_errors": sum(1 for x in g if x.get("grader_error"))}
 
         base, trained = summary("base"), summary("trained")
+        grading = self.state.get("grading") or {"method": "exact", "source": "legacy", "check_mode": None,
+                                                 "label": GRADING_LABELS["exact"]}
+        rubric = grading["method"] == "rubric"
+        label = GRADING_LABELS[grading["method"]]
+        for s_ in (base, trained):
+            s_["metric"] = grading["method"]
         regraded = sum(1 for w in ("base", "trained") for x in grd[w].values() if x.get("regraded"))
         base["regraded_all_docs"] = sum(1 for x in grd["base"].values() if x.get("regraded"))
         trained["regraded_all_docs"] = sum(1 for x in grd["trained"].values() if x.get("regraded"))
@@ -735,7 +990,7 @@ class Job:
             "training": {k: cfg.get(k) for k in ("iters", "batch_size", "learning_rate", "num_layers", "epochs")},
             "final_train_loss": (self.state.get("train_losses") or [[None, None]])[-1][1],
             "validation_loss": self.state.get("loss"),
-            "untrained": base, "trained": trained,
+            "untrained": base, "trained": trained, "grading": grading,
             "grounded_grading": self.state.get("grounded_grading"),
             "best_checkpoint": self.state.get("best_checkpoint"),
             "train_loss_at_checkpoint": self.train_loss_at_checkpoint(),
@@ -758,6 +1013,11 @@ class Job:
                  + (f" (lowest validation loss {bc['val_loss']:.3f}" if bc.get('val_loss') is not None else " (")
                  + (f"; final step {bc['final_val_loss']:.3f})" if bc.get('used') == 'best' and bc.get('final_val_loss') is not None else ")")]
                 if (bc := self.state.get("best_checkpoint")) else []),
+              f"- Grading: {label}"
+              + (f" (Teacher rubric: pass = score {RUBRIC_PASS_SCORE}-5 of 5 against the reference answer and the "
+                 f"program's rules; decided by {grading.get('source')}"
+                 + (f", check mode {grading['check_mode']}" if grading.get('check_mode') else "") + ")"
+                 if rubric else " (the Teacher checks the final answer against the reference)"),
               f"- Grader: {report['teacher_grader']}"
               + (f" (graded against source documents for {report['grounded_grading']['matched']} of "
                  f"{report['grounded_grading']['total']} questions"
@@ -765,15 +1025,19 @@ class Job:
                     if (report['grounded_grading'].get('all_docs_fallback')) else "") + ")"
                  if (report.get("grounded_grading") or {}).get("matched") else ""), "",
               "| | Untrained | Trained |", "|---|---|---|",
-              f"| Accuracy (final answer correct) | {pct(base['accuracy'])} ({base['correct']}/{base['graded']}) | "
+              f"| {label + ' (pass rate)' if rubric else 'Accuracy (final answer correct)'} | {pct(base['accuracy'])} ({base['correct']}/{base['graded']}) | "
               f"{pct(trained['accuracy'])} ({trained['correct']}/{trained['graded']}) |",
-              f"| Average reasoning score (1-5) | {base['avg_reasoning_score']} | {trained['avg_reasoning_score']} |",
+              f"| {'Average quality score (1-5)' if rubric else 'Average reasoning score (1-5)'} | {base['avg_reasoning_score']} | {trained['avg_reasoning_score']} |",
               f"| Validation loss | {L.get('base', {}).get('loss')} | {L.get('trained', {}).get('loss')} |",
               f"| Validation perplexity | {L.get('base', {}).get('ppl')} | {L.get('trained', {}).get('ppl')} |", "",
               "## Examples", ""]
         for n, ex in enumerate(examples, 1):
             def g(x):
-                return "not graded" if not x else f"{'correct' if x['correct'] else 'incorrect'}, reasoning {x['reasoning_score']}/5"
+                if not x:
+                    return "not graded"
+                if x.get("rubric"):
+                    return f"{'pass' if x['correct'] else 'fail'}, quality {x['reasoning_score']}/5"
+                return f"{'correct' if x['correct'] else 'incorrect'}, reasoning {x['reasoning_score']}/5"
             md += [f"### Example {n}", "", "**Prompt**", "", "```", ex["prompt"], "```", "",
                    "**Reference answer**", "", "```", ex["reference"], "```", "",
                    f"**Untrained answer** ({g(ex['untrained_grade'])})", "", "```", ex["untrained_answer"][:2000], "```", "",
@@ -781,7 +1045,7 @@ class Job:
         with open(os.path.join(self.rd, "eval_report.md"), "w", encoding="utf-8") as f:
             f.write("\n".join(md))
         self.update(1)
-        mc.log(f"Eval: accuracy {pct(base['accuracy'])} -> {pct(trained['accuracy'])}; "
+        mc.log(f"Eval ({label}): {pct(base['accuracy'])} -> {pct(trained['accuracy'])}; "
                f"reasoning {base['avg_reasoning_score']} -> {trained['avg_reasoning_score']}")
 
     def phase_fuse(self):
@@ -901,6 +1165,7 @@ class Job:
         pick = sorted(pick)
         grounded = bool((self.state.get("grounded_grading") or {}).get("matched"))
         passages = self.grounding(rows) if grounded else [None] * len(rows)
+        rubric = (report.get("grading") or self.state.get("grading") or {}).get("method") == "rubric"
 
         def clip(t, n, tail=False):
             t = re.sub(r"\s+\n", "\n", str(t or "").strip())
@@ -929,8 +1194,11 @@ class Job:
         summary = "\n".join([
             f"Student model: {mc.STUDENTS[self.student]['label']}",
             f"Training items: {self.state.get('n_train')}; held-out items evaluated: {len(rows)}",
-            f"Final answer correct: untrained {pct(U.get('accuracy'))} -> trained {pct(T.get('accuracy'))}",
-            f"Average reasoning score (1-5): untrained {U.get('avg_reasoning_score')} -> trained {T.get('avg_reasoning_score')}",
+            (f"{GRADING_LABELS['rubric']} pass rate (Teacher rubric, pass = quality score {RUBRIC_PASS_SCORE}-5; open-ended "
+             f"answers, no single right final answer): untrained {pct(U.get('accuracy'))} -> trained {pct(T.get('accuracy'))}"
+             if rubric else
+             f"Final answer correct: untrained {pct(U.get('accuracy'))} -> trained {pct(T.get('accuracy'))}"),
+            f"Average {'quality' if rubric else 'reasoning'} score (1-5): untrained {U.get('avg_reasoning_score')} -> trained {T.get('avg_reasoning_score')}",
             f"Validation loss: untrained {(L.get('base') or {}).get('loss')} -> trained {(L.get('trained') or {}).get('loss')}; "
             f"final train loss {report.get('final_train_loss')}",
             f"Training settings: {cfg.get('iters')} steps, {cfg.get('epochs')} epochs, batch {cfg.get('batch_size')}, "
@@ -1006,6 +1274,10 @@ class Job:
         """--regrade: re-check the misses of a finished job against all uploaded documents, then rewrite the report and
         the advice. Does not touch the job's status; progress/phase display is left as it was."""
         rows = self.eval_items()
+        self.grading(rows)
+        if self.state["grading"]["method"] == "rubric":
+            mc.log("Regrade: this job uses rubric grading; the all-documents re-check applies to exact grading only.")
+            return {"trained": 0, "base": 0}
         passages, docs = self.grounding(rows), self.all_docs(rows)
         teacher = self.state.get("teacher") or mc.pick_teacher()
         changed = {}
@@ -1053,6 +1325,59 @@ class Job:
         self.phase_report()
         return changed
 
+    def rescore(self, method: str | None = None) -> dict:
+        """--rescore: re-decide the grading method (ignoring the legacy exact default, or forced with --grading) and
+        re-grade every held-out answer with it. Old grade files are kept as grades_<w>.pre-rescore-<time>.jsonl."""
+        rows = self.eval_items()
+        if method:
+            self.p["GRADING"] = method
+        g = self.grading(rows, fresh=True)
+        teacher = self.state.get("teacher") or mc.pick_teacher()
+        self.state["teacher"] = teacher
+        passages = self.grounding(rows)
+        docs = self.all_docs(rows)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        out = {}
+        for w in ("base", "trained"):
+            path = os.path.join(self.eval_dir, f"grades_{w}.jsonl")
+            answers = self._read_done(os.path.join(self.eval_dir, f"answers_{w}.jsonl"))
+            if os.path.exists(path):
+                shutil.copy(path, os.path.join(self.eval_dir, f"grades_{w}.pre-rescore-{stamp}.jsonl"))
+            grades = {}
+            for i in range(len(rows)):
+                if i not in answers:
+                    continue
+                mc.check_stop()
+                gr = self.grade_item(teacher, rows[i], answers[i].get("answer", ""), passages[i], docs[i])
+                grades[i] = {**gr, **({"grounded": True} if passages[i] else {})}
+                if len(grades) % 10 == 0:
+                    self._write_grades(path, grades)
+            self._write_grades(path, grades)
+            out[w] = {"graded": len(grades), "passed": sum(1 for x in grades.values() if x["correct"])}
+        self.save_state()
+        self.prog = self._no_progress()
+        self.phase_report()
+        return {"grading": g, **out}
+
+    @staticmethod
+    def _no_progress():
+        class _NoProgress:  # keep the finished job's progress display untouched
+            data: dict = {}
+
+            def start_phase(self, *a, **k):
+                pass
+
+            def update(self, *a, **k):
+                pass
+
+            def finish_phase(self, *a, **k):
+                pass
+
+            def set_extra(self, *a, **k):
+                pass
+
+        return _NoProgress()
+
     def run(self):
         mc.log(f"Train job {self.id}: student={self.student} input={self.meta.get('inputFile')}")
         steps = {
@@ -1085,7 +1410,19 @@ def main():
     g.add_argument("--regrade", metavar="JOB_ID",
                    help="Re-check a finished train job's misses against all uploaded documents, then rewrite the "
                         "evaluation report and advice; does not touch status.")
+    g.add_argument("--rescore", metavar="JOB_ID",
+                   help="Re-decide the grading method (exact final answer vs Teacher rubric) for a finished train job "
+                        "and re-grade every held-out answer with it; rewrites the report and advice, not the status.")
+    ap.add_argument("--grading", choices=GRADING_METHODS, help="With --rescore: force this grading method.")
     args = ap.parse_args()
+    if args.rescore:
+        job = Job(args.rescore)
+        if not os.path.exists(os.path.join(job.rd, "eval", "answers_trained.jsonl")):
+            raise SystemExit("This job has no evaluated answers yet.")
+        res = job.rescore(args.grading)
+        out = job.build_advice()
+        print(json.dumps({**res, "advice_error": out.get("error")}))
+        return
     if args.regrade:
         job = Job(args.regrade)
         if not os.path.exists(os.path.join(job.rd, "eval", "grades_trained.jsonl")):

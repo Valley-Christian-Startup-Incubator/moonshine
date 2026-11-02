@@ -986,7 +986,9 @@ def run(prompt_file: str, out_path: str, count: int, batch_size: int, job_id: st
                     stems.add(stem_key(it["prompt"]))
                     index.add(shingles(it["prompt"]))
                     items.append(it)
-                    f.write(json.dumps(it, ensure_ascii=False) + "\n")
+                    # per-row check_mode travels with downloaded/re-uploaded files: train_eval.py grades strict data by
+                    # final answer and quality/off data with a Teacher rubric (extra keys are ignored for training)
+                    f.write(json.dumps({**it, "check_mode": mode}, ensure_ascii=False) + "\n")
                     if grounded:
                         new_src.append({"i": done, "hash": ds.prompt_hash(it["prompt"]),
                                         "chunks": [c["id"] for c in visit], "label": label, "doc": visit[0]["doc"]})
@@ -1025,6 +1027,7 @@ def run(prompt_file: str, out_path: str, count: int, batch_size: int, job_id: st
             prog.update(done, force=True, check=checker.summary(count, done),
                         **{k: (round(v, 1) if isinstance(v, float) else v) for k, v in stats.items()})
     summary = checker.summary(count, done)
+    summary["grading"] = "exact" if mode == "strict" else "rubric"  # how train_eval.py grades this data
     if grounded:
         summary["doc_counts"] = doc_counts
         summary["doc_roles"] = roles

@@ -108,6 +108,8 @@ export interface JobV2 {
 	error?: string | null;
 	outputPath?: string | null;
 	ollamaTag?: string | null;
+	/** Train jobs: grading method once decided (state.json "grading"); null = not decided yet / legacy. */
+	grading?: { method: string; source?: string; check_mode?: string | null; source_job?: string } | null;
 	progress: JobProgress | null;
 	/** Generate jobs with source documents: original file names. */
 	docNames: string[];
@@ -250,6 +252,19 @@ export function countValidPairs(text: string): { valid: number; invalid: number 
 	return { valid, invalid };
 }
 
+/**
+ * Link a train upload to the Generate job it came from: downloads are named <owner>-<jobId>-output.jsonl.
+ * Returns SOURCE_JOB + SOURCE_CHECK_MODE (train_eval.py grades strict data by final answer, quality/off data with a
+ * Teacher rubric). Rows also carry "check_mode", and train_eval.py matches prompts, so this is one of several links.
+ */
+export async function sourceGenerateJob(fileName: string): Promise<Record<string, string>> {
+	const m = /-([A-Za-z0-9_-]{10})-output(?:\s*\(\d+\))?\.jsonl$/i.exec(fileName);
+	if (!m || !JOB_ID_PATTERN.test(m[1])) return {};
+	const meta = await readJsonFile<JobMetaV2 | null>(metaPath(m[1]), null);
+	if (!meta || meta.type !== 'generate') return {};
+	return { SOURCE_JOB: meta.id, SOURCE_CHECK_MODE: checkMode(meta.params?.CHECK_MODE) };
+}
+
 /** Train: chosen student + uploaded questions .jsonl -> split, train, eval, fuse, register in Ollama. */
 export async function submitTrainJob(opts: {
 	ownerName: string;
@@ -275,6 +290,7 @@ export async function submitTrainJob(opts: {
 		const v = opts.advanced?.[key];
 		if (v !== undefined && v !== null && Number.isFinite(Number(v)) && Number(v) > 0) params[key] = Number(v);
 	}
+	Object.assign(params, await sourceGenerateJob(opts.dataFile.name));
 	const id = await newJobId();
 	const up = await storeUpload(id, opts.dataFile);
 	await createJob({
@@ -320,7 +336,7 @@ async function readJob(id: string, queued?: string[]): Promise<JobV2 | null> {
 	if (!meta || meta.version !== 2) return null;
 	const st = await readJsonFile<StatusFileV2>(statusPath(id), { status: 'queued' });
 	const control = await readJsonFile<{ action?: string } | null>(controlPath(id), null);
-	const state = await readJsonFile<{ ollama_tag?: string } | null>(path.join(RESULTS_DIR, id, 'state.json'), null);
+	const state = await readJsonFile<{ ollama_tag?: string; grading?: JobV2['grading'] } | null>(path.join(RESULTS_DIR, id, 'state.json'), null);
 	const pos = queued ? queued.indexOf(id) : -1;
 	return {
 		id,
@@ -340,6 +356,7 @@ async function readJob(id: string, queued?: string[]): Promise<JobV2 | null> {
 		error: st.status === 'failed' ? st.error : null,
 		outputPath: st.output_path ?? null,
 		ollamaTag: state?.ollama_tag ?? null,
+		grading: state?.grading ?? null,
 		progress: await readProgress(id, st.status),
 		docNames: Array.isArray(meta.docs) ? meta.docs.map((d) => d.name) : [],
 		docRoles: Array.isArray(meta.docs) ? meta.docs.map((d) => docRole(d.role)) : []

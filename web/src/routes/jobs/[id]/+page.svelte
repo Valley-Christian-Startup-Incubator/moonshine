@@ -10,7 +10,7 @@
 	import MiniMarkdown from '$lib/components/MiniMarkdown.svelte';
 	import { computeAdvice } from '$lib/advice';
 	import { formatDuration, formatTimestamp, statusBadgeClass } from '$lib/format';
-	import { CHECK_MODE_LABELS, DOC_ROLE_LABELS, JOB_TYPE_LABELS, STATUS_LABELS, type JobStatus } from '$lib/types';
+	import { CHECK_MODE_LABELS, GRADING_HELP, GRADING_LABELS, GRADING_SOURCE_LABELS, gradingMethod, DOC_ROLE_LABELS, JOB_TYPE_LABELS, STATUS_LABELS, type JobStatus } from '$lib/types';
 	import { pushToast } from '$lib/toast.svelte';
 	import type { PageData } from './$types';
 
@@ -20,7 +20,16 @@
 	const gguf = $derived(data.gguf);
 	const ggufArtifact = $derived(data.artifacts.find((a) => a.key === 'ollama-gguf'));
 	const advice = $derived(job.type === 'train' ? computeAdvice(r, data.curve?.valid ?? []) : null);
+	function gradeWord(g: any): string {
+		if (!g) return 'not graded';
+		if (g.rubric) return `${g.correct ? 'pass' : 'fail'}, quality ${g.reasoning_score}/5`;
+		return g.correct ? 'correct' : 'incorrect';
+	}
 	const best = $derived(data.curve?.best ?? null);
+	// grading method of the headline metric: from the report (finished) or state.json (running); absent = exact
+	const gradingInfo = $derived((r?.grading ?? job.grading ?? null) as Record<string, any> | null);
+	const gMethod = $derived(gradingMethod(gradingInfo));
+	const metricLabel = $derived(gMethod === 'rubric' ? `${GRADING_LABELS.rubric}: pass rate` : GRADING_LABELS.exact);
 	const tset = $derived(data.curve?.settings ?? null);
 	const chk = $derived(data.quality?.check ?? null);
 	const variety = $derived(data.quality?.variety ?? null);
@@ -161,6 +170,7 @@
 		{#if job.startedAt && job.status !== 'queued'}<p>Elapsed: <span class="text-zinc-200">{formatDuration(job.startedAt, job.completedAt)}</span></p>{/if}
 		{#if job.type === 'generate'}<p>Questions requested: <span class="text-zinc-200">{job.params.COUNT}</span></p>{/if}
 		{#if job.type === 'train'}<p>Student: <span class="text-zinc-200">{job.params.STUDENT}</span></p>{/if}
+		{#if job.type === 'train' && (gradingInfo || job.params.SOURCE_JOB)}<p>Grading: <span class="text-zinc-200">{gradingInfo ? GRADING_LABELS[gMethod] : 'decided when grading starts'}</span>{#if job.params.SOURCE_JOB}<span class="text-zinc-500"> · data from Generate job <a class="underline" href="/jobs/{job.params.SOURCE_JOB}">{job.params.SOURCE_JOB}</a> (answer check: {CHECK_MODE_LABELS[job.params.SOURCE_CHECK_MODE as keyof typeof CHECK_MODE_LABELS] ?? 'Strict'})</span>{/if}</p>{/if}
 		{#if job.type === 'train' && tset}
 			<p>
 				Training: <span class="text-zinc-200">{tset.iters?.toLocaleString()} steps</span>
@@ -309,6 +319,11 @@
 			<p class="mt-3 text-sm text-zinc-400">
 				Tested on {r.data?.n_eval} held-out questions it never trained on ({r.data?.n_train} used for training). The teacher graded each answer.
 			</p>
+			<p class="mt-2 text-sm text-zinc-400" id="grading-method">
+				Grading: <span class="font-semibold text-zinc-100">{gMethod === 'rubric' ? 'Teacher rubric (answer quality)' : 'Exact final answer'}</span>
+				{#if gradingInfo?.source}<span class="text-zinc-500"> · {GRADING_SOURCE_LABELS[gradingInfo.source] ?? gradingInfo.source}{gradingInfo.check_mode ? ` (${CHECK_MODE_LABELS[gradingInfo.check_mode as keyof typeof CHECK_MODE_LABELS] ?? gradingInfo.check_mode})` : ''}{#if gradingInfo.source_job} · from <a class="underline" href="/jobs/{gradingInfo.source_job}">{gradingInfo.source_job}</a>{/if}</span>{/if}
+				<span class="block text-xs text-zinc-500">{GRADING_HELP[gMethod]}</span>
+			</p>
 			<div class="mt-3 overflow-x-auto">
 				<table class="text-sm">
 					<thead>
@@ -317,8 +332,8 @@
 						</tr>
 					</thead>
 					<tbody class="text-zinc-200">
-						<tr><td class="py-1.5 pr-6 text-zinc-400">Final answer correct</td><td class="pr-6">{pct(r.untrained?.accuracy)}</td><td class="pr-6 font-semibold text-emerald-300">{pct(r.trained?.accuracy)}</td></tr>
-						<tr><td class="py-1.5 pr-6 text-zinc-400">Average reasoning score (1–5)</td><td class="pr-6">{num(r.untrained?.avg_reasoning_score)}</td><td class="pr-6">{num(r.trained?.avg_reasoning_score)}</td></tr>
+						<tr><td class="py-1.5 pr-6 text-zinc-400">{metricLabel}</td><td class="pr-6">{pct(r.untrained?.accuracy)}</td><td class="pr-6 font-semibold text-emerald-300">{pct(r.trained?.accuracy)}</td></tr>
+						<tr><td class="py-1.5 pr-6 text-zinc-400">{gMethod === 'rubric' ? 'Average quality score (1–5)' : 'Average reasoning score (1–5)'}</td><td class="pr-6">{num(r.untrained?.avg_reasoning_score)}</td><td class="pr-6">{num(r.trained?.avg_reasoning_score)}</td></tr>
 						<tr><td class="py-1.5 pr-6 text-zinc-400">Validation loss (lower is better)</td><td class="pr-6">{num(r.validation_loss?.base?.loss, 3)}</td><td class="pr-6">{num(r.validation_loss?.trained?.loss, 3)}</td></tr>
 					</tbody>
 				</table>
@@ -336,7 +351,7 @@
 			{/if}
 			{#if advice}
 				<div class="mt-5 rounded-lg border border-border-subtle bg-bg-subtle/40 p-4" id="raise-score">
-					<h3 class="text-base font-semibold text-zinc-100">How to raise the Final answer correct score</h3>
+					<h3 class="text-base font-semibold text-zinc-100">How to raise the {gMethod === 'rubric' ? `${GRADING_LABELS.rubric} pass rate` : `${GRADING_LABELS.exact} score`}</h3>
 					<p class="mt-1 text-sm text-zinc-400">
 						After training: <span class="font-semibold text-emerald-300">{advice.trainedPct}</span>
 						{#if advice.grade}≈ <span class="rounded bg-bg-subtle px-1.5 py-0.5 font-semibold text-zinc-100">{advice.grade}</span>{/if}
@@ -377,8 +392,8 @@
 							<pre class="whitespace-pre-wrap text-zinc-200">{ex.prompt}</pre>
 							<div class="mt-2 grid gap-3 md:grid-cols-3">
 								<div><p class="label">Reference</p><pre class="whitespace-pre-wrap text-zinc-400">{ex.reference}</pre></div>
-								<div><p class="label">Before ({ex.untrained_grade?.correct ? 'correct' : 'incorrect'})</p><pre class="whitespace-pre-wrap text-zinc-400">{ex.untrained_answer?.slice(0, 1200)}</pre></div>
-								<div><p class="label">After ({ex.trained_grade?.correct ? 'correct' : 'incorrect'})</p><pre class="whitespace-pre-wrap text-zinc-400">{ex.trained_answer?.slice(0, 1200)}</pre></div>
+								<div><p class="label">Before ({gradeWord(ex.untrained_grade)})</p><pre class="whitespace-pre-wrap text-zinc-400">{ex.untrained_answer?.slice(0, 1200)}</pre></div>
+								<div><p class="label">After ({gradeWord(ex.trained_grade)})</p><pre class="whitespace-pre-wrap text-zinc-400">{ex.trained_answer?.slice(0, 1200)}</pre></div>
 							</div>
 						</div>
 					{/each}

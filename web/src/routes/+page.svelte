@@ -19,7 +19,8 @@
 		DOC_ROLE_LABELS,
 		DOC_ROLES,
 		SECONDS_PER_GENERATED_ITEM,
-		SECONDS_PER_GROUNDED_ITEM
+		SECONDS_PER_GROUNDED_ITEM,
+		GRADING_LABELS
 	} from '$lib/types';
 	import type { ActionData, PageData } from './$types';
 
@@ -98,7 +99,7 @@
 	// ---- Train
 	const firstAvailable = untrack(() => data.students.find((s) => s.available)?.id ?? '');
 	let student = $state(firstAvailable);
-	let pairInfo = $state<{ valid: number; invalid: number } | null>(null);
+	let pairInfo = $state<{ valid: number; invalid: number; rubric: number; strict: number } | null>(null);
 	let readingFile = $state(false);
 	async function inspectFile(e: Event) {
 		const f = (e.currentTarget as HTMLInputElement).files?.[0];
@@ -108,18 +109,25 @@
 		const text = await f.text();
 		let valid = 0;
 		let invalid = 0;
+		let rubric = 0;
+		let strict = 0;
 		for (const line of text.split('\n')) {
 			const s = line.trim();
 			if (!s) continue;
 			try {
 				const o = JSON.parse(s);
-				if (o && typeof o.prompt === 'string' && typeof o.completion === 'string' && o.prompt.trim() && o.completion.trim()) valid++;
+				if (o && typeof o.prompt === 'string' && typeof o.completion === 'string' && o.prompt.trim() && o.completion.trim()) {
+					valid++;
+					// rows from Generate Questions carry their answer-check mode (grading: strict = exact, else rubric)
+					if (o.check_mode === 'strict') strict++;
+					else if (o.check_mode === 'quality' || o.check_mode === 'off') rubric++;
+				}
 				else invalid++;
 			} catch {
 				invalid++;
 			}
 		}
-		pairInfo = { valid, invalid };
+		pairInfo = { valid, invalid, rubric, strict };
 		readingFile = false;
 	}
 	const slug = $derived(
@@ -393,6 +401,17 @@
 							You need at least 10.
 						{/if}
 					</p>
+					{#if pairInfo.valid >= 10}
+						<p class="mt-1 text-xs text-zinc-500" id="train-grading-hint">
+							{#if pairInfo.rubric > pairInfo.valid / 2}
+								Grading: {GRADING_LABELS.rubric}. These questions were made with a Quality-only or Off answer check, so the Teacher scores each answer 1–5 against the reference and your rules instead of checking a single final answer.
+							{:else if pairInfo.strict > pairInfo.valid / 2}
+								Grading: {GRADING_LABELS.exact}. These questions were made with a Strict answer check.
+							{:else}
+								Grading: decided when the job runs. Exact final-answer grading if the answers end in a final answer, otherwise Teacher-graded answer quality.
+							{/if}
+						</p>
+					{/if}
 				{/if}
 			</div>
 			<p class="text-xs text-zinc-500">
