@@ -10,7 +10,7 @@
 	import MiniMarkdown from '$lib/components/MiniMarkdown.svelte';
 	import { computeAdvice } from '$lib/advice';
 	import { formatDuration, formatTimestamp, statusBadgeClass } from '$lib/format';
-	import { DOC_ROLE_LABELS, JOB_TYPE_LABELS, STATUS_LABELS, type JobStatus } from '$lib/types';
+	import { CHECK_MODE_LABELS, DOC_ROLE_LABELS, JOB_TYPE_LABELS, STATUS_LABELS, type JobStatus } from '$lib/types';
 	import { pushToast } from '$lib/toast.svelte';
 	import type { PageData } from './$types';
 
@@ -33,7 +33,11 @@
 		not_in_source: 'answer not in the source section',
 		wrong_refusal: 'said "I don\'t know" but the source section has the answer',
 		unsupported_refusal: '"I don\'t know" answer added facts the source does not support',
-		no_final_answer_in_completion: 'no final answer in the completion'
+		no_final_answer_in_completion: 'no final answer in the completion',
+		quality_unsafe: 'unsafe or inappropriate',
+		quality_off_topic: 'off topic',
+		quality_rules: "broke the PROMPT's rules",
+		quality_poor: 'poorly written or unhelpful'
 	};
 	const teacherAdvice = $derived(data.advice?.markdown ? data.advice : null);
 	// Downloads: a couple of main buttons, everything else under "Advanced files"
@@ -171,18 +175,26 @@
 
 {#if job.type === 'generate' && chk}
 	<section class="card mt-5 p-4" id="answer-check">
-		<h2 class="label">Answer check</h2>
+		<h2 class="label">Answer check: <span class="text-zinc-100">{CHECK_MODE_LABELS[chk.mode]}</span></h2>
 		<p class="text-sm text-zinc-400">
-			The Teacher re-solved every question on its own, without seeing the answer it wrote, and kept only the ones where
-			both answers agree.
+			{#if chk.mode === 'quality'}
+				The Teacher reviewed every question for safety, topic, your PROMPT's rules and writing quality. Answers may vary;
+				it did not require one right answer.
+			{:else if chk.mode === 'off'}
+				No answer check: only broken lines and repeats were removed.
+			{:else}
+				The Teacher re-solved every question on its own, without seeing the answer it wrote, and kept only the ones where
+				both answers agree.
+			{/if}
 		</p>
 		<div class="mt-3 flex flex-wrap gap-x-8 gap-y-2 text-sm">
 			<p><span class="text-2xl font-semibold text-zinc-100">{chk.checked.toLocaleString()}</span> <span class="text-zinc-400">checked</span></p>
 			<p><span class="text-2xl font-semibold text-amber-300">{chk.dropped.toLocaleString()}</span> <span class="text-zinc-400">dropped</span></p>
 			<p><span class="text-2xl font-semibold text-emerald-300">{chk.replaced.toLocaleString()}</span> <span class="text-zinc-400">replaced</span></p>
 			<p><span class="text-2xl font-semibold text-zinc-100">{chk.dropRate == null ? '—' : `${(chk.dropRate * 100).toFixed(1)}%`}</span> <span class="text-zinc-400">drop rate</span></p>
-			<p id="refusals-kept"><span class="text-2xl font-semibold text-sky-300">{chk.refusalsKept.toLocaleString()}</span> <span class="text-zinc-400">"I don't know" answers kept</span></p>
+			{#if chk.mode === 'strict'}<p id="refusals-kept"><span class="text-2xl font-semibold text-sky-300">{chk.refusalsKept.toLocaleString()}</span> <span class="text-zinc-400">"I don't know" answers kept</span></p>{/if}
 		</div>
+		{#if chk.mode === 'strict'}
 		<p class="mt-2 text-xs text-zinc-500">
 			"I don't know" answers are questions your documents don't answer, where the answer says so and points to the right
 			person or place. They are kept when the Teacher confirms the source really doesn't have that information{chk.refusalsChecked
@@ -190,6 +202,7 @@
 				: ''}.{#if chk.supportKept}
 				{' '}{chk.supportKept.toLocaleString()} other answer{chk.supportKept === 1 ? ' was' : 's were'} kept after the Teacher found {chk.supportKept === 1 ? 'it' : 'them'} in the source on a second look.{/if}
 		</p>
+		{/if}
 		{#if Object.keys(chk.reasons).length}
 			<p class="mt-2 text-xs text-zinc-500">
 				Why they were dropped: {Object.entries(chk.reasons).map(([k, v]) => `${v} × ${REASON_LABELS[k] ?? k}`).join(' · ')}.

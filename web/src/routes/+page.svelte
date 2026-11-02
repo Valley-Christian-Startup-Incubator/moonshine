@@ -9,7 +9,12 @@
 	import HowMoonshineWorks from '$lib/components/HowMoonshineWorks.svelte';
 	import { formatEstimateRange } from '$lib/format';
 	import {
-		ANSWER_CHECK_OVERHEAD,
+		CHECK_MODE_HELP,
+		CHECK_MODE_LABELS,
+		CHECK_MODE_OVERHEAD,
+		CHECK_MODES,
+		suggestCheckMode,
+		type CheckMode,
 		DEFAULT_DOC_ROLE,
 		DOC_ROLE_LABELS,
 		DOC_ROLES,
@@ -74,8 +79,20 @@
 	}
 
 	const perItem = $derived(docInfo && !docInfo.bad.length ? SECONDS_PER_GROUNDED_ITEM : SECONDS_PER_GENERATED_ITEM);
-	const perItemLo = $derived(perItem * ANSWER_CHECK_OVERHEAD[0]);
-	const perItemHi = $derived(perItem * ANSWER_CHECK_OVERHEAD[1]);
+	// Answer check mode: preselected from the PROMPT (its ANSWER CHECK line, else a heuristic); the user can override.
+	let mode = $state<CheckMode>('strict');
+	let modeTouched = $state(false);
+	let filePrompt = $state('');
+	async function inspectPrompt(e: Event) {
+		const f = (e.currentTarget as HTMLInputElement).files?.[0];
+		filePrompt = f ? (await f.text()).slice(0, 200000) : '';
+	}
+	const suggested = $derived(suggestCheckMode(source === 'session' ? sessionPrompt : filePrompt));
+	$effect(() => {
+		if (!modeTouched) mode = suggested;
+	});
+	const perItemLo = $derived(perItem * CHECK_MODE_OVERHEAD[mode][0]);
+	const perItemHi = $derived(perItem * CHECK_MODE_OVERHEAD[mode][1]);
 	const estimate = $derived(formatEstimateRange((Number(count) || 0) * perItemLo, (Number(count) || 0) * perItemHi));
 
 	// ---- Train
@@ -255,7 +272,7 @@
 					<input type="radio" name="source" value="file" bind:group={source} /> Upload a PROMPT file (.md or .txt)
 				</label>
 				{#if source === 'file'}
-					<input class="input" type="file" name="file" accept=".md,.txt,text/plain,text/markdown" required />
+					<input class="input" type="file" name="file" accept=".md,.txt,text/plain,text/markdown" required onchange={inspectPrompt} />
 				{:else}
 					<input type="hidden" name="promptText" value={sessionPrompt} />
 				{/if}
@@ -313,13 +330,31 @@
 					</p>
 				{/if}
 			</div>
+			<fieldset id="check-mode">
+				<legend class="label">Answer check</legend>
+				<div class="grid gap-2 sm:grid-cols-3" role="radiogroup">
+					{#each CHECK_MODES as m (m)}
+						<label
+							class="cursor-pointer rounded-md border px-3 py-2 text-sm {mode === m
+								? 'border-emerald-500 bg-emerald-950/30 text-zinc-100'
+								: 'border-border-subtle text-zinc-300'}"
+						>
+							<input class="sr-only" type="radio" name="checkMode" value={m} bind:group={mode} onchange={() => (modeTouched = true)} />
+							<span class="font-medium">{CHECK_MODE_LABELS[m]}</span>{#if m === suggested}<span class="ml-1 text-xs text-zinc-500">(suggested)</span>{/if}
+							<span class="mt-0.5 block text-xs leading-5 text-zinc-400">{CHECK_MODE_HELP[m]}</span>
+						</label>
+					{/each}
+				</div>
+				<p class="mt-1.5 text-xs text-zinc-500">Picked from your PROMPT; change it if it doesn't fit.</p>
+			</fieldset>
 			<div>
 				<label class="label" for="count">How many questions?</label>
 				<input id="count" class="input w-40" type="number" name="count" min="1" max={data.maxCount} bind:value={count} required />
 				<p class="mt-1.5 text-xs text-zinc-500" id="generate-estimate">
 					Estimated time: <span class="text-zinc-300">{estimate}</span> (about {perItemLo.toFixed(1)}–{perItemHi.toFixed(1)} seconds per
-					question{docInfo && !docInfo.bad.length ? ' with source documents' : ''}). That includes the answer check: the Teacher
-					re-solves every question on its own and replaces any whose answers disagree. You can close this page; the job runs
+					question{docInfo && !docInfo.bad.length ? ' with source documents' : ''}){#if mode === 'strict'}. That includes the answer check: the Teacher
+					re-solves every question on its own and replaces any whose answers disagree{:else if mode === 'quality'}. That includes the quality check:
+					the Teacher reviews every question for safety and your rules and replaces any it drops{:else}, with no answer check{/if}. You can close this page; the job runs
 					in the queue and you can pause it.
 				</p>
 			</div>

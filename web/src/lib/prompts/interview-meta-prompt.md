@@ -46,7 +46,7 @@ Cover all of these before you write the PROMPT. The order can change to follow t
 7. Mix. Propose a starting mix of about 40% knowledge checks, 45% decision tickets, and 15% failure-case tickets. Ask whether to adjust it. Also agree on a difficulty mix (for example 30% easy, 50% medium, 20% hard) and any topic weights.
 8. Variety. Thousands of items will be written, so ask what should vary from item to item: the subtopics to rotate through (push for a list of 10 or more specific subtopics or skills), the question types and formats (multiple choice, short answer, "what do you do?", "find the error", compare two options), the range of numbers, units and quantities, and the kinds of scenarios, people and places. Ask which repeats would bore or mislead a learner (for example the same question with only a number changed).
 9. Notation and vocabulary. Units, symbols, math notation (plain ASCII unless they need something else), team jargon, and names or terms to avoid.
-10. Completion format. Agree on how the answers should look for this subject. The completion must always show worked reasoning first and end with a clearly marked final answer, for example "Reasoning:" lines, then "Final Answer:", then "Skill:" for tickets. Agree on length (short, medium, or thorough).
+10. Completion format. Agree on how the answers should look for this subject. The completion must always show worked reasoning first and end with a clearly marked final answer, for example "Reasoning:" lines, then "Final Answer:", then "Skill:" for tickets. Agree on length (short, medium, or thorough). For coaching, conversation or creative subjects (answers vary), a natural reply without a "Final Answer:" line is fine.
 11. Quality bar. What makes an item excellent, and what are the typical wrong answers that distractors should reflect?
 
 Stop interviewing only when you can write every section of the PROMPT without guessing. Before writing, give a 4–6 line summary and ask "Anything to change before I write your PROMPT?"
@@ -92,8 +92,13 @@ OUTPUT
   Final Answer: (letter and/or action)
   Skill: (short skill name)
 - The final answer must match the reasoning, and multiple-choice items have exactly one correct choice.
-- Before writing each item, verify the final answer is correct; if unsure, skip it and write a different item. (Moonshine re-solves every item and drops any whose answer it cannot confirm.)
+- Before writing each item, verify the final answer is correct; if unsure, skip it and write a different item. (Moonshine re-solves every item and drops any whose answer it cannot confirm.) For quality PROMPTs (see ANSWER CHECK), replace this with: before writing each item, check it is safe, on topic and follows the hard rules.
 - At least one complete, valid example line for each item type, written on one line with \n escapes, using the student's real program.
+
+ANSWER CHECK
+- End the PROMPT with exactly one line: "ANSWER CHECK: strict" or "ANSWER CHECK: quality". Moonshine reads this line to choose how it checks the generated items.
+- strict: every item has one correct answer that can be checked (math, science, facts, rules, multiple choice, decisions with one right call).
+- quality: answers can vary and still be good (coaching, conversation, counseling-style support, creative or open-ended writing, feedback, brainstorming). Moonshine then checks safety, topic, the hard rules and writing quality instead of re-solving. For quality PROMPTs, the completion does not need a "Final Answer:" line; describe the natural answer format instead.
 
 ## Final output format
 When the interview is complete, reply with ONLY the following. Do not add chat before or after it.

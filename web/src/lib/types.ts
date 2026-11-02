@@ -27,6 +27,33 @@ export const SECONDS_PER_GROUNDED_ITEM = 7;
  */
 export const ANSWER_CHECK_OVERHEAD: [number, number] = [2.2, 2.7];
 
+/** Generate Questions answer-check modes (job param CHECK_MODE; scripts/gen_questions.py). Missing = strict. */
+export const CHECK_MODES = ['strict', 'quality', 'off'] as const;
+export type CheckMode = (typeof CHECK_MODES)[number];
+export const CHECK_MODE_LABELS: Record<CheckMode, string> = { strict: 'Strict', quality: 'Quality only', off: 'Off' };
+export const CHECK_MODE_HELP: Record<CheckMode, string> = {
+	strict: 'One right answer: math, science, facts. The Teacher re-solves every question and drops any whose answers disagree.',
+	quality: 'Coaching, conversation, writing. Checks safety and your rules, allows varied answers.',
+	off: 'Fastest, no checking. Only broken lines and repeats are removed.'
+};
+export const CHECK_MODE_OVERHEAD: Record<CheckMode, [number, number]> = {
+	strict: ANSWER_CHECK_OVERHEAD,
+	quality: [1.3, 1.5],
+	off: [1, 1]
+};
+export function checkMode(v: unknown): CheckMode {
+	return CHECK_MODES.includes(v as CheckMode) ? (v as CheckMode) : 'strict';
+}
+/** Default for a PROMPT: its "ANSWER CHECK: strict|quality|off" line (interview meta-prompt), else a heuristic, else strict. */
+export function suggestCheckMode(prompt: string): CheckMode {
+	const m = /ANSWER\s*CHECK\s*:\s*\**\s*(strict|quality|off)/i.exec(prompt || '');
+	if (m) return m[1].toLowerCase() as CheckMode;
+	const t = (prompt || '').toLowerCase();
+	const open = (t.match(/\b(coach(ing)?|conversation(al)?|role-?play|creative|open-ended|counsel(ing)?|mentor(ing)?|encourag\w*|empath\w*|feedback|brainstorm\w*|journal\w*|essay|story|stories|chat)\b/g) ?? []).length;
+	const exact = (t.match(/\b(final answer|multiple choice|exactly one correct|calculate|solve|equation|a\)|b\)|choices a)\b/g) ?? []).length;
+	return open >= 2 && open > exact ? 'quality' : 'strict';
+}
+
 /**
  * Source-document roles on Generate Questions (scripts/gen_questions.py DOC_WEIGHTS). The Teacher writes each batch
  * from one section of the documents; a section of a main document is picked 3x as often as a supporting one, and a

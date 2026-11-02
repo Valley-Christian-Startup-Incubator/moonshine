@@ -13,6 +13,7 @@ import {
 	docRole,
 	type TrainAdvanced
 } from '$lib/server/queue';
+import { checkMode } from '$lib/types';
 
 export const load: PageServerLoad = async () => {
 	const [teacher, students] = await Promise.all([getTeacherModel(), listStudents()]);
@@ -63,7 +64,7 @@ export const actions: Actions = {
 			const docs = await Promise.all(
 				docFiles.map(async (f, i) => ({ name: f.name, data: new Uint8Array(await f.arrayBuffer()), role: docRoles[i] }))
 			);
-			id = await submitGenerateJob({ ownerName: locals.userName, promptFile, count, docs });
+			id = await submitGenerateJob({ ownerName: locals.userName, promptFile, count, docs, checkMode: checkMode(form.get('checkMode')) });
 		} catch (e) {
 			return fail(400, { stage: 'questions', error: e instanceof Error ? e.message : String(e) });
 		}

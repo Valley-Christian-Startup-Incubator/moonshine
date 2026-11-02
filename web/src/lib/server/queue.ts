@@ -35,7 +35,7 @@ export const MAX_SOURCE_DOC_BYTES = 100 * 1024 * 1024;
 export const MAX_SOURCE_TOTAL_BYTES = 250 * 1024 * 1024;
 export const SOURCE_DOC_PATTERN = /\.(pdf|txt|md|markdown)$/i;
 export { DOC_ROLES, DEFAULT_DOC_ROLE, docRole, type DocRole } from '../types';
-import { docRole, type DocRole } from '../types';
+import { checkMode, docRole, type CheckMode, type DocRole } from '../types';
 
 /** Advanced overrides accepted for train jobs (all optional; 0/empty = automatic). */
 export const TRAIN_ADVANCED_KEYS = ['ITERS', 'EPOCHS', 'LEARNING_RATE', 'BATCH_SIZE', 'NUM_LAYERS', 'MAX_SEQ_LENGTH', 'SAVE_EVERY'] as const;
@@ -199,6 +199,7 @@ export async function submitGenerateJob(opts: {
 	promptFile: UploadInput;
 	count?: number;
 	docs?: { name: string; data: Uint8Array; role?: DocRole }[];
+	checkMode?: CheckMode;
 }): Promise<string> {
 	const count = Math.round(Number(opts.count ?? DEFAULT_QUESTION_COUNT));
 	if (!Number.isFinite(count) || count < 1 || count > MAX_QUESTION_COUNT)
@@ -215,6 +216,7 @@ export async function submitGenerateJob(opts: {
 	const storedDocs = docs.length ? await storeDocs(id, docs) : [];
 	const params: Record<string, string | number> = { COUNT: count };
 	if (storedDocs.length) params.GROUNDED = 1;
+	params.CHECK_MODE = checkMode(opts.checkMode);
 	await createJob({
 		version: 2,
 		id,
@@ -608,6 +610,7 @@ export async function getTrainingCurve(id: string): Promise<{
 }
 
 export interface GenerateCheck {
+	mode: CheckMode;
 	checked: number;
 	kept: number;
 	dropped: number;
@@ -651,6 +654,7 @@ export async function getGenerateQuality(
 	return {
 		check: c
 			? {
+					mode: checkMode(c.mode),
 					checked: c.checked ?? 0,
 					kept: c.kept ?? 0,
 					dropped: c.dropped ?? 0,

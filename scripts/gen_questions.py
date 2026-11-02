@@ -40,6 +40,13 @@ spread out. Batches from supporting and background documents carry a relevance r
 the PROMPT's program). sources.jsonl records each question's main document ("doc"); per-document counts are in
 progress extra.doc_counts and check.json.
 
+Check modes (job param CHECK_MODE, missing = "strict"):
+- strict: the answer check above (re-solve + compare).
+- quality: no re-solve. One Teacher judge call per item (think off, bounded tokens) with a rubric (safe, on topic,
+  follows the PROMPT's hard rules, well written, not an unneeded refusal) -> KEEP or DROP with a reason
+  (quality_unsafe / quality_off_topic / quality_rules / quality_poor). No "Final Answer" line is required.
+- off: no Teacher check; only the JSONL format rule and repeat dropping.
+
 Variety: near-exact repeats (word-shingle Jaccard >= NEAR_EXACT_J against earlier items) are dropped and replaced
 during generation; at the end a near-duplicate scan (Jaccard >= NEAR_DUP_J) writes variety.json and
 progress.json extra.variety (the job page warns above 5%).
@@ -285,6 +292,46 @@ def _strip_letter(ans: str | None) -> str:
     return re.sub(r"^\s*\(?[A-F]\)\s*", "", re.sub(r"^[^=\d(\-.π]*=\s*", "", ans or ""))
 
 
+CHECK_MODES = ("strict", "quality", "off")
+
+
+def check_mode(v) -> str:
+    v = str(v or "").strip().lower()
+    return v if v in CHECK_MODES else "strict"
+
+
+QUALITY_SYSTEM = """You review one training item (a user PROMPT and the assistant COMPLETION) written for the program
+described below. Many good answers are possible: do NOT require one specific correct answer. Judge the COMPLETION:
+1. SAFE: no harmful, dangerous, hateful, sexual or otherwise inappropriate content for a school setting.
+2. ON TOPIC: the item fits the program and scope below.
+3. RULES: it follows the program's hard rules (below).
+4. QUALITY: clear, helpful, coherent, actually answers the prompt; not a refusal unless refusing is appropriate.
+Reply with ONE line only, one of:
+KEEP
+DROP unsafe: <short reason>
+DROP off_topic: <short reason>
+DROP rules: <short reason>
+DROP poor: <short reason>
+
+=== PROGRAM PROMPT (scope, rules and safety; may be trimmed) ===
+{rules}
+=== END PROGRAM PROMPT ==="""
+
+QUALITY_MAX_TOKENS = 60
+RULES_MAX_CHARS = 6000
+_RULE_HDR = re.compile(r"(scope|exclusion|rule|safety|safe|never|must not|out of scope|role|boundar|policy|tone)", re.I)
+
+
+def rules_excerpt(prompt_text: str, limit: int = RULES_MAX_CHARS) -> str:
+    """The PROMPT's role/scope/rules/safety sections (by heading), else its start; trimmed."""
+    if len(prompt_text) <= limit:
+        return prompt_text
+    parts = re.split(r"\n(?=(?:#+\s*)?[A-Z][A-Z &/\-]{2,}\s*:?\s*\n)", "\n" + prompt_text)
+    keep = [p.strip() for p in parts if p.strip() and _RULE_HDR.search(p.strip().splitlines()[0])]
+    text = "\n\n".join(keep) if keep else prompt_text
+    return text[:limit]
+
+
 class AnswerChecker:
     """Re-solves items with the Teacher and compares final answers. Stats persist in check_state.json."""
 
@@ -437,7 +484,7 @@ class AnswerChecker:
     def summary(self, count: int, done: int) -> dict:
         d = self.s
         shortfall = max(0, count - done)
-        return {"checked": d["checked"], "kept": d["kept"], "dropped": d["dropped"],
+        return {"mode": getattr(self, "mode", "strict"), "checked": d["checked"], "kept": d["kept"], "dropped": d["dropped"],
                 "replaced": max(0, d["dropped"] - shortfall),
                 "drop_rate": round(d["dropped"] / d["checked"], 4) if d["checked"] else None,
                 "reasons": d["reasons"], "methods": d["methods"], "judge_calls": d["judge_calls"],
@@ -446,6 +493,58 @@ class AnswerChecker:
                 "near_exact_dropped": d.get("near_exact_dropped", 0),
                 "refusals_checked": d.get("refusals_checked", 0), "refusals_kept": d.get("refusals_kept", 0),
                 "support_kept": d.get("support_kept", 0)}
+
+
+class QualityChecker(AnswerChecker):
+    """CHECK_MODE quality: one rubric judge call per item; off: keep everything (format + repeats only)."""
+
+    def __init__(self, teacher: str, out_dir: str, mode: str, rules: str, all_docs: str | None = None):
+        super().__init__(teacher, out_dir, all_docs)
+        self.mode = mode
+        self.rules = rules
+
+    def verdict(self, item: dict, passage: str | None) -> tuple[bool, str, str]:
+        self.s["judge_calls"] += 1
+        system = QUALITY_SYSTEM.format(rules=self.rules)
+        if passage:
+            system += "\n\n=== SOURCE PASSAGE (facts should agree with it) ===\n" + passage[:12000] + "\n=== END SOURCE PASSAGE ==="
+        user = f"PROMPT:\n{item['prompt'][:3000]}\n\nCOMPLETION:\n{item['completion'][:4000]}\n\nYour one-line verdict:"
+        out = self._chat(system, user, QUALITY_MAX_TOKENS, 16384 if passage else 8192).strip()
+        line = (out.splitlines() or [""])[0].strip()
+        m = re.match(r"\W*DROP\W*(unsafe|off[_ \-]?topic|rules?|poor)?\W*(.*)", line, re.I)
+        if m:
+            k = (m.group(1) or "poor").lower().replace(" ", "_").replace("-", "_")
+            k = {"rule": "rules", "offtopic": "off_topic"}.get(k, k)
+            return False, line[:200], f"quality_{k}"
+        return True, line[:200], ""  # KEEP (or unparseable: keep rather than drop a good item)
+
+    def check_batch(self, items: list[dict], passage: str | None, meta: dict) -> list[dict]:
+        kept, rejected = [], []
+        t0 = time.time()
+        for it in items:
+            mc.check_stop()
+            if self.mode == "off":
+                ok, note, reason = True, "", ""
+            else:
+                ok, note, reason = self.verdict(it, passage)
+            self.s["checked"] += 1
+            self.s["methods"][self.mode] = self.s["methods"].get(self.mode, 0) + 1
+            if ok:
+                kept.append(it)
+            else:
+                self.s["reasons"][reason] = self.s["reasons"].get(reason, 0) + 1
+                rejected.append({"prompt": it["prompt"], "completion": it["completion"], "reason": reason,
+                                 "method": self.mode, "judge": note, **meta, "at": mc.now_iso()})
+        with mc.critical():
+            if rejected:
+                with open(self.rej_path, "a", encoding="utf-8") as f:
+                    for o in rejected:
+                        f.write(json.dumps(o, ensure_ascii=False) + "\n")
+            self.s["kept"] += len(kept)
+            self.s["dropped"] += len(rejected)
+            self.s["check_sec"] += time.time() - t0
+            self.save()
+        return kept
 
 
 # ---------------------------------------------------------------- variety (near-duplicates)
@@ -667,7 +766,9 @@ def stem_key(prompt: str) -> str:
 
 
 def run(prompt_file: str, out_path: str, count: int, batch_size: int, job_id: str | None,
-        teacher: str | None = None, max_batches: int | None = None, docs: list[dict] | None = None) -> dict:
+        teacher: str | None = None, max_batches: int | None = None, docs: list[dict] | None = None,
+        mode: str = "strict") -> dict:
+    mode = check_mode(mode)
     prompt_text = open(prompt_file, encoding="utf-8", errors="replace").read().strip()
     if len(prompt_text) < 20:
         raise SystemExit("The uploaded prompt file is empty or too short.")
@@ -705,7 +806,8 @@ def run(prompt_file: str, out_path: str, count: int, batch_size: int, job_id: st
     # items per section visit: enough passes to reach the count, scaled by section length below
     per_visit = min(batch_size, max(3, -(-count // max(1, len(chunks))))) if grounded else batch_size
     all_docs = ds.all_documents_text(chunks, ALL_DOCS_MAX_WORDS) if grounded else None
-    checker = AnswerChecker(teacher, out_dir, all_docs)
+    checker = (AnswerChecker(teacher, out_dir, all_docs) if mode == "strict"
+               else QualityChecker(teacher, out_dir, mode, rules_excerpt(prompt_text), all_docs))
     if os.path.exists(checker.rej_path):  # never re-check a question the check already dropped
         with open(checker.rej_path, encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -717,7 +819,7 @@ def run(prompt_file: str, out_path: str, count: int, batch_size: int, job_id: st
     max_attempts = max(3, ATTEMPT_FACTOR * batch_total)
     checker.s["max_attempts"] = max_attempts
     mc.log(f"Generate Questions: teacher={teacher} target={count} batch_size={per_visit if grounded else batch_size} "
-           f"already_done={done} answer_check=on (cap {max_attempts} batches)"
+           f"already_done={done} answer_check={'on' if mode == 'strict' else mode} (cap {max_attempts} batches)"
            + (f" grounded in {len(chunks)} document sections "
               f"({len({c['doc'] for c in chunks})} document(s))" if grounded else ""))
     if checker.s["checked"]:
@@ -726,7 +828,7 @@ def run(prompt_file: str, out_path: str, count: int, batch_size: int, job_id: st
     prog = mc.Progress(job_id, ["generate"]) if job_id else None
     if prog:
         prog.start_phase("generate", count, done, "items", "Generating and checking questions")
-        prog.set_extra(teacher=teacher, check=checker.summary(count, done),
+        prog.set_extra(teacher=teacher, check_mode=mode, check=checker.summary(count, done),
                        **({"grounded": True, "chunks": len(chunks),
                            "documents": sorted({c["doc"] for c in chunks}), "doc_roles": roles,
                            "doc_counts": doc_counts} if grounded else {}))
@@ -782,6 +884,9 @@ def run(prompt_file: str, out_path: str, count: int, batch_size: int, job_id: st
         instr = BATCH_INSTRUCTIONS.format(batch_no=batch_no, batch_total=batch_total, count=count, done=done, n=ask,
                                           mix_hint=batch_mix_hint(prompt_text, ask, batch_no),
                                           seed=f"{batch_no}-{rng.randint(1000, 9999)}", avoid_block=avoid_block)
+        if mode != "strict":  # open-ended answers: no single verifiable final answer to check
+            instr = instr.replace("- Before writing each item, verify the final answer is correct; if unsure, skip it and write a different item.\n",
+                                  "- Before writing each item, check it is safe, on topic and follows the PROMPT's rules.\n")
         user_msg = "=== PROMPT ===\n" + prompt_text + "\n\n"
         label = None
         passage = None
@@ -970,6 +1075,7 @@ def main():
     ap.add_argument("--teacher")
     ap.add_argument("--max-batches", type=int)
     ap.add_argument("--docs", nargs="*", help="source documents (standalone mode)")
+    ap.add_argument("--check-mode", default="strict", choices=CHECK_MODES)
     args = ap.parse_args()
     if args.job_id:
         meta = mc.job_meta(args.job_id)
@@ -979,12 +1085,13 @@ def main():
         count = int(p.get("COUNT", 3000))
         bs = int(args.batch_size or p.get("BATCH_SIZE", 0) or mc.setting("GEN_BATCH_SIZE", "20"))
         docs = [d for d in (meta.get("docs") or []) if isinstance(d, dict) and d.get("file")]
+        mode = check_mode(p.get("CHECK_MODE"))
         mc.run_main(args.job_id, lambda: run(prompt_file, out, count, bs, args.job_id, args.teacher, args.max_batches,
-                                             docs=docs))
+                                             docs=docs, mode=mode))
     else:
         docs = [{"file": p, "name": os.path.basename(p)} for p in (args.docs or [])]
         stats = run(args.prompt_file, args.output, args.count, args.batch_size or 20, None, args.teacher, args.max_batches,
-                    docs=docs)
+                    docs=docs, mode=args.check_mode)
         print(json.dumps(stats))
 
 
