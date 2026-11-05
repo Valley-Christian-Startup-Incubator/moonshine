@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import shutil
 import math
 import os
 import random
@@ -745,12 +746,19 @@ def load_existing(out_path: str) -> tuple[list[dict], set[str]]:
                 except json.JSONDecodeError:
                     dropped += 1
                     continue
-                if not mc.valid_pair(obj) or mc.norm_prompt(obj["prompt"]) in seen:
+                # rows carry extra keys such as check_mode, so only require prompt + completion strings
+                ok = (isinstance(obj, dict) and isinstance(obj.get("prompt"), str) and isinstance(obj.get("completion"), str)
+                      and obj["prompt"].strip() != "" and obj["completion"].strip() != "")
+                if not ok or mc.norm_prompt(obj["prompt"]) in seen:
                     dropped += 1
                     continue
                 seen.add(mc.norm_prompt(obj["prompt"]))
                 items.append(obj)
+        if dropped and not items:
+            # never wipe a whole output file: keep it untouched and stop so a person can look
+            raise SystemExit(f"Resume: all {dropped} existing line(s) looked invalid; leaving {out_path} untouched")
         if dropped:
+            shutil.copy2(out_path, out_path + time.strftime(".bak-%Y%m%d-%H%M%S"))
             tmp = out_path + ".tmp"
             with open(tmp, "w", encoding="utf-8") as f:
                 for obj in items:
