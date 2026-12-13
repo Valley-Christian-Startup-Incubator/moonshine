@@ -12,6 +12,7 @@ import {
 	waitForLoginThrottle,
 	WEB_SESSION_COOKIE
 } from '$lib/server/auth';
+import { isGoogleConfigured } from '$lib/server/google-accounts';
 
 function getThrottleKey(getClientAddress: () => string): string {
 	try {
@@ -30,6 +31,7 @@ export const load: PageServerLoad = async ({ cookies, url }) => {
 	if (await getUserFromSession(cookies.get(WEB_SESSION_COOKIE))) {
 		redirect(303, safeNextPath(url.searchParams.get('next')));
 	}
+	return { google: isGoogleConfigured(), error: url.searchParams.get('error') };
 };
 
 export const actions: Actions = {

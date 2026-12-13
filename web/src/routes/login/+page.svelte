@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { enhance } from '$app/forms';
 	import { page } from '$app/stores';
-	import type { ActionData } from './$types';
+	import type { ActionData, PageData } from './$types';
 
-	let { form }: { form: ActionData } = $props();
+	let { form, data }: { form: ActionData; data: PageData } = $props();
 	let pending = $state(false);
 </script>
 
@@ -16,6 +16,24 @@
 	</p>
 	{#if form?.error}
 		<p role="alert" class="mt-4 rounded-md bg-red-950 px-4 py-3 text-sm text-red-300">{form.error}</p>
+	{/if}
+	{#if data.google}
+		<a
+			class="btn-primary w-full block text-center"
+			href={'/auth/google?next=' + encodeURIComponent($page.url.searchParams.get('next') ?? '/')}
+			>Sign in with Google (@warriorlife.net)</a
+		>
+		<p class="mt-2 text-center text-xs text-zinc-500">or use the shared password</p>
+	{/if}
+	{#if data.error === 'domain'}
+		<p role="alert" class="mt-4 rounded-md bg-red-950 px-4 py-3 text-sm text-red-300">
+			Only @warriorlife.net school accounts can sign in with Google.
+		</p>
+	{/if}
+	{#if data.error === 'expired'}
+		<p role="alert" class="mt-4 rounded-md bg-red-950 px-4 py-3 text-sm text-red-300">
+			Google sign-in expired or was cancelled. Please try again.
+		</p>
 	{/if}
 	<form
 		method="POST"
