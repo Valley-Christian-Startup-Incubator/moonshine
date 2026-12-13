@@ -2,7 +2,12 @@ import { redirect, type Handle } from '@sveltejs/kit';
 import { getUserFromSession, WEB_SESSION_COOKIE } from '$lib/server/auth';
 import { getCurrentUserName } from '$lib/server/users';
 
-const PUBLIC_PATHS = new Set(['/login', '/favicon.svg']);
+const PUBLIC_PATHS = new Set([
+	'/login',
+	'/favicon.svg',
+	'/auth/google',
+	'/auth/google/callback'
+]);
 
 /** Paths a signed-in person may use before picking a name. */
 function allowedWithoutName(pathname: string): boolean {

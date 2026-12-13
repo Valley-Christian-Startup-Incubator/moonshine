@@ -16,11 +16,13 @@ const SHARED_USER = { id: 'shared' } as const;
 
 export interface AuthenticatedUser {
 	id: string;
+	google?: string;
 }
 
 interface SessionRecord {
 	expiresAt: number;
 	createdAt: string;
+	google?: string;
 }
 
 function digest(value: string): Buffer {
@@ -82,7 +84,7 @@ export function authenticateUser(password: unknown): AuthenticatedUser | null {
 }
 
 /** Create a random, expiring session and return only its raw bearer token. */
-export async function createSession(): Promise<string> {
+export async function createSession(google?: string): Promise<string> {
 	await ensureAuthDirectories();
 	for (;;) {
 		const token = randomBytes(32).toString('base64url');
@@ -90,6 +92,9 @@ export async function createSession(): Promise<string> {
 			createdAt: new Date().toISOString(),
 			expiresAt: Date.now() + SESSION_MAX_AGE_MS
 		};
+		if (typeof google === 'string' && /^[0-9a-f-]{36}$/.test(google)) {
+			record.google = google;
+		}
 		try {
 			await writeExclusive(sessionPath(token), JSON.stringify(record));
 			return token;
@@ -110,7 +115,7 @@ export async function resolveSession(token: string | undefined): Promise<Authent
 		await unlink(filePath).catch(() => undefined);
 		return null;
 	}
-	return SHARED_USER;
+	return record.google ? { id: 'shared', google: record.google } : SHARED_USER;
 }
 
 export const getUserFromSession = resolveSession;
