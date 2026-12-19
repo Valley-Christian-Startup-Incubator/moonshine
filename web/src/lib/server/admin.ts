@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { ADMIN_PASSWORD, ADMIN_SESSION_COOKIE } from './env';
+import { getAccount, isAdminEmail } from './google-accounts';
 
 type Cookies = {
 	get(name: string): string | undefined;
@@ -33,4 +34,20 @@ export function setAdminSession(cookies: Cookies, secure: boolean): void {
 
 export function clearAdminSession(cookies: Pick<Cookies, 'delete'>): void {
 	cookies.delete(ADMIN_SESSION_COOKIE, { path: '/' });
+}
+
+/**
+ * Admin access for /admin pages and admin endpoints: the existing admin-password
+ * cookie, OR a signed-in Google session whose decrypted email is the admin account.
+ */
+export async function hasAdminAccess(
+	cookies: Pick<Cookies, 'get'>,
+	user: { google?: string } | null | undefined
+): Promise<boolean> {
+	if (isAdmin(cookies)) return true;
+	if (user?.google) {
+		const acct = await getAccount(user.google);
+		if (isAdminEmail(acct?.email)) return true;
+	}
+	return false;
 }

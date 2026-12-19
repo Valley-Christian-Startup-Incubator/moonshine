@@ -27,10 +27,32 @@
 	}
 
 	type AdminJob = PageData['jobs'][number];
+	type AdminStudent = PageData['students'][number];
 	let jobDialog: HTMLDialogElement | undefined = $state();
 	let jobToDelete = $state<AdminJob | null>(null);
 	let jobConfirmed = $state(false);
 	const canDeleteJob = (j: AdminJob) => ['completed', 'failed', 'cancelled'].includes(j.status) && !j.pending;
+
+	let toggling = $state<string | null>(null);
+	async function toggleAccess(s: AdminStudent) {
+		if (toggling) return;
+		toggling = s.uuid;
+		try {
+			const res = await fetch('/admin/student-access', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ uuid: s.uuid, allowed: !s.allowed })
+			});
+			const d = await res.json();
+			if (!res.ok || !d.ok) throw new Error(d.error ?? 'Could not update access.');
+			pushToast(`${d.allowed ? 'Allowed' : 'Disallowed'} access for ${s.email ?? s.uuid}.`, 'success');
+			await invalidateAll();
+		} catch (e) {
+			pushToast(e instanceof Error ? e.message : String(e), 'error');
+		} finally {
+			toggling = null;
+		}
+	}
 
 	function openJobDelete(j: AdminJob) {
 		jobToDelete = j;
@@ -101,7 +123,9 @@
 {:else}
 	<div class="flex items-center justify-between">
 		<h1 class="text-xl font-semibold text-zinc-100">Admin: names</h1>
-		<form method="POST" action="?/logout" use:enhance><button class="btn-secondary">Leave admin</button></form>
+		{#if data.passwordAdmin}
+			<form method="POST" action="?/logout" use:enhance><button class="btn-secondary">Leave admin</button></form>
+		{/if}
 	</div>
 	<p class="mt-2 text-sm text-zinc-400">Deleting a name also deletes everything that person made: jobs, result files and their Ollama models, and removes log lines that mention them.</p>
 	<div class="card mt-4 divide-y divide-border-subtle">
@@ -116,6 +140,46 @@
 		{:else}
 			<p class="px-4 py-6 text-sm text-zinc-500">No names yet.</p>
 		{/each}
+	</div>
+
+	<h2 class="mt-8 text-lg font-semibold text-zinc-100" id="admin-students">Admin: registered students</h2>
+	<p class="mt-1 text-sm text-zinc-400">
+		Every Google sign-in account. Disallowing a student blocks their access to Moonshine until it is allowed again.
+	</p>
+	<div class="card mt-3 overflow-x-auto">
+		<table class="w-full text-left text-sm">
+			<thead class="text-xs uppercase text-zinc-500">
+				<tr><th class="px-4 py-2">Email</th><th class="px-4 py-2">Linked name</th><th class="px-4 py-2">Registered</th><th class="px-4 py-2">Access</th><th class="px-4 py-2 text-right">Allow</th></tr>
+			</thead>
+			<tbody class="divide-y divide-border-subtle">
+				{#each data.students as s (s.uuid)}
+					<tr>
+						<td class="px-4 py-2 text-zinc-200">{s.email ?? '(unknown)'}</td>
+						<td class="px-4 py-2 text-zinc-300">{s.name ?? '(none)'}</td>
+						<td class="px-4 py-2 text-zinc-400">{new Date(s.createdAt).toLocaleString()}</td>
+						<td class="px-4 py-2">
+							<span class="text-xs {s.allowed ? 'text-emerald-300' : 'text-red-300'}">{s.allowed ? 'Allowed' : 'Disallowed'}</span>
+						</td>
+						<td class="px-4 py-2 text-right">
+							<button
+								type="button"
+								role="switch"
+								aria-checked={s.allowed}
+								aria-label="{s.allowed ? 'Disallow' : 'Allow'} access for {s.email ?? s.uuid}"
+								disabled={toggling !== null}
+								onclick={() => toggleAccess(s)}
+								class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-40
+									{s.allowed ? 'bg-emerald-600' : 'bg-zinc-700'}"
+							>
+								<span class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform {s.allowed ? 'translate-x-6' : 'translate-x-1'}"></span>
+							</button>
+						</td>
+					</tr>
+				{:else}
+					<tr><td colspan="5" class="px-4 py-6 text-sm text-zinc-500">No registered students.</td></tr>
+				{/each}
+			</tbody>
+		</table>
 	</div>
 
 	<h2 class="mt-8 text-lg font-semibold text-zinc-100" id="admin-jobs">Admin: jobs</h2>

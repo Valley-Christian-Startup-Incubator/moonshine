@@ -33,6 +33,17 @@
 								{item.label}
 							</a>
 						{/each}
+					{/if}
+					{#if data.isAdmin}
+						<a
+							href="/admin"
+							class="rounded-md px-3 py-1.5 text-sm font-medium transition-colors
+								{active('/admin') ? 'bg-bg-elevated text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'}"
+						>
+							Admin
+						</a>
+					{/if}
+					{#if data.userName}
 						<span class="ml-2 hidden h-5 w-px bg-border sm:inline-block"></span>
 						<span class="ml-2 text-sm text-zinc-300" title="Signed in as">👤 {data.userName}</span>
 						<a
