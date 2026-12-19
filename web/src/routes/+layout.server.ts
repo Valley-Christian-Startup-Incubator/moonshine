@@ -1,8 +1,8 @@
 import type { LayoutServerLoad } from './$types';
 import { hasAdminAccess } from '$lib/server/admin';
 
-export const load: LayoutServerLoad = async ({ locals, cookies }) => ({
+export const load: LayoutServerLoad = async ({ locals }) => ({
 	user: locals.user,
 	userName: locals.userName,
-	isAdmin: await hasAdminAccess(cookies, locals.user)
+	isAdmin: await hasAdminAccess(locals.user)
 });

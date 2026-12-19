@@ -1,10 +1,9 @@
 <script lang="ts">
-	import { enhance } from '$app/forms';
 	import { invalidateAll } from '$app/navigation';
 	import { pushToast } from '$lib/toast.svelte';
-	import type { ActionData, PageData } from './$types';
+	import type { PageData } from './$types';
 
-	let { data, form }: { data: PageData; form: ActionData } = $props();
+	let { data }: { data: PageData } = $props();
 
 	type Preview = { name: string; jobs: number; activeJobs: number; resultFolders: number; ollamaModels: string[] };
 	let dialog: HTMLDialogElement | undefined = $state();
@@ -51,6 +50,63 @@
 			pushToast(e instanceof Error ? e.message : String(e), 'error');
 		} finally {
 			toggling = null;
+		}
+	}
+
+	let newAdminEmail = $state('');
+	let addingAdmin = $state(false);
+	let removingAdmin = $state<string | null>(null);
+
+	const isValidAdminEmail = (value: string) => {
+		const email = value.trim().toLowerCase();
+		if (!email || email.length > 254 || /\s/.test(email)) return false;
+		const parts = email.split('@');
+		return parts.length === 2 && parts[0].length > 0 && parts[1] === 'warriorlife.net';
+	};
+
+	async function addAdminAccount() {
+		if (addingAdmin) return;
+		const email = newAdminEmail.trim().toLowerCase();
+		if (!isValidAdminEmail(email)) {
+			pushToast('Enter a valid @warriorlife.net email address.', 'error');
+			return;
+		}
+		addingAdmin = true;
+		try {
+			const res = await fetch('/admin/admins', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ email })
+			});
+			const d = await res.json();
+			if (!res.ok || !d.ok) throw new Error(d.error ?? 'Could not add admin.');
+			pushToast(d.permanent ? `${email} is the permanent admin.` : `${email} is now an admin.`, 'success');
+			newAdminEmail = '';
+			await invalidateAll();
+		} catch (e) {
+			pushToast(e instanceof Error ? e.message : String(e), 'error');
+		} finally {
+			addingAdmin = false;
+		}
+	}
+
+	async function removeAdminAccount(email: string) {
+		if (removingAdmin) return;
+		removingAdmin = email;
+		try {
+			const res = await fetch('/admin/admins', {
+				method: 'DELETE',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ email })
+			});
+			const d = await res.json();
+			if (!res.ok || !d.ok) throw new Error(d.error ?? 'Could not remove admin.');
+			pushToast(`Removed admin ${email}.`, 'success');
+			await invalidateAll();
+		} catch (e) {
+			pushToast(e instanceof Error ? e.message : String(e), 'error');
+		} finally {
+			removingAdmin = null;
 		}
 	}
 
@@ -111,110 +167,137 @@
 
 <svelte:head><title>Admin — Moonshine</title><meta name="robots" content="noindex" /></svelte:head>
 
-{#if !data.authed}
-	<div class="mx-auto mt-10 max-w-sm">
-		<h1 class="text-xl font-semibold text-zinc-100">Admin</h1>
-		{#if form?.error}<p role="alert" class="mt-3 rounded-md bg-red-950 px-3 py-2 text-sm text-red-300">{form.error}</p>{/if}
-		<form method="POST" action="?/login" use:enhance class="mt-4 space-y-3">
-			<input class="input" type="password" name="password" placeholder="Admin password" autocomplete="current-password" required />
-			<button class="btn-primary w-full">Sign in</button>
-		</form>
-	</div>
-{:else}
-	<div class="flex items-center justify-between">
-		<h1 class="text-xl font-semibold text-zinc-100">Admin: names</h1>
-		{#if data.passwordAdmin}
-			<form method="POST" action="?/logout" use:enhance><button class="btn-secondary">Leave admin</button></form>
-		{/if}
-	</div>
-	<p class="mt-2 text-sm text-zinc-400">Deleting a name also deletes everything that person made: jobs, result files and their Ollama models, and removes log lines that mention them.</p>
-	<div class="card mt-4 divide-y divide-border-subtle">
-		{#each data.users as u (u.name)}
-			<div class="flex items-center justify-between px-4 py-3">
-				<div>
-					<p class="text-sm text-zinc-100">{u.name}</p>
-					<p class="text-xs text-zinc-500">added {new Date(u.createdAt).toLocaleDateString()}</p>
-				</div>
-				<button class="btn-danger" onclick={() => openDelete(u.name)}>Delete</button>
+<div class="flex items-center justify-between">
+	<h1 class="text-xl font-semibold text-zinc-100">Admin: names</h1>
+</div>
+<p class="mt-2 text-sm text-zinc-400">Deleting a name also deletes everything that person made: jobs, result files and their Ollama models, and removes log lines that mention them.</p>
+<div class="card mt-4 divide-y divide-border-subtle">
+	{#each data.users as u (u.name)}
+		<div class="flex items-center justify-between px-4 py-3">
+			<div>
+				<p class="text-sm text-zinc-100">{u.name}</p>
+				<p class="text-xs text-zinc-500">added {new Date(u.createdAt).toLocaleDateString()}</p>
 			</div>
-		{:else}
-			<p class="px-4 py-6 text-sm text-zinc-500">No names yet.</p>
-		{/each}
-	</div>
+			<button class="btn-danger" onclick={() => openDelete(u.name)}>Delete</button>
+		</div>
+	{:else}
+		<p class="px-4 py-6 text-sm text-zinc-500">No names yet.</p>
+	{/each}
+</div>
 
-	<h2 class="mt-8 text-lg font-semibold text-zinc-100" id="admin-students">Admin: registered students</h2>
-	<p class="mt-1 text-sm text-zinc-400">
-		Every Google sign-in account. Disallowing a student blocks their access to Moonshine until it is allowed again.
-	</p>
-	<div class="card mt-3 overflow-x-auto">
-		<table class="w-full text-left text-sm">
-			<thead class="text-xs uppercase text-zinc-500">
-				<tr><th class="px-4 py-2">Email</th><th class="px-4 py-2">Linked name</th><th class="px-4 py-2">Registered</th><th class="px-4 py-2">Access</th><th class="px-4 py-2 text-right">Allow</th></tr>
-			</thead>
-			<tbody class="divide-y divide-border-subtle">
-				{#each data.students as s (s.uuid)}
-					<tr>
-						<td class="px-4 py-2 text-zinc-200">{s.email ?? '(unknown)'}</td>
-						<td class="px-4 py-2 text-zinc-300">{s.name ?? '(none)'}</td>
-						<td class="px-4 py-2 text-zinc-400">{new Date(s.createdAt).toLocaleString()}</td>
-						<td class="px-4 py-2">
-							<span class="text-xs {s.allowed ? 'text-emerald-300' : 'text-red-300'}">{s.allowed ? 'Allowed' : 'Disallowed'}</span>
-						</td>
-						<td class="px-4 py-2 text-right">
-							<button
-								type="button"
-								role="switch"
-								aria-checked={s.allowed}
-								aria-label="{s.allowed ? 'Disallow' : 'Allow'} access for {s.email ?? s.uuid}"
-								disabled={toggling !== null}
-								onclick={() => toggleAccess(s)}
-								class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-40
-									{s.allowed ? 'bg-emerald-600' : 'bg-zinc-700'}"
-							>
-								<span class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform {s.allowed ? 'translate-x-6' : 'translate-x-1'}"></span>
-							</button>
-						</td>
-					</tr>
-				{:else}
-					<tr><td colspan="5" class="px-4 py-6 text-sm text-zinc-500">No registered students.</td></tr>
-				{/each}
-			</tbody>
-		</table>
-	</div>
+<h2 class="mt-8 text-lg font-semibold text-zinc-100" id="admin-students">Admin: registered students</h2>
+<p class="mt-1 text-sm text-zinc-400">
+	Every Google sign-in account. Disallowing a student blocks their access to Moonshine until it is allowed again.
+</p>
+<div class="card mt-3 overflow-x-auto">
+	<table class="w-full text-left text-sm">
+		<thead class="text-xs uppercase text-zinc-500">
+			<tr><th class="px-4 py-2">Email</th><th class="px-4 py-2">Linked name</th><th class="px-4 py-2">Registered</th><th class="px-4 py-2">Access</th><th class="px-4 py-2 text-right">Allow</th></tr>
+		</thead>
+		<tbody class="divide-y divide-border-subtle">
+			{#each data.students as s (s.uuid)}
+				<tr>
+					<td class="px-4 py-2 text-zinc-200">{s.email ?? '(unknown)'}</td>
+					<td class="px-4 py-2 text-zinc-300">{s.name ?? '(none)'}</td>
+					<td class="px-4 py-2 text-zinc-400">{new Date(s.createdAt).toLocaleString()}</td>
+					<td class="px-4 py-2">
+						<span class="text-xs {s.allowed ? 'text-emerald-300' : 'text-red-300'}">{s.allowed ? 'Allowed' : 'Disallowed'}</span>
+					</td>
+					<td class="px-4 py-2 text-right">
+						<button
+							type="button"
+							role="switch"
+							aria-checked={s.allowed}
+							aria-label="{s.allowed ? 'Disallow' : 'Allow'} access for {s.email ?? s.uuid}"
+							disabled={toggling !== null}
+							onclick={() => toggleAccess(s)}
+							class="relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-40
+								{s.allowed ? 'bg-emerald-600' : 'bg-zinc-700'}"
+						>
+							<span class="inline-block h-4 w-4 transform rounded-full bg-white transition-transform {s.allowed ? 'translate-x-6' : 'translate-x-1'}"></span>
+						</button>
+					</td>
+				</tr>
+			{:else}
+				<tr><td colspan="5" class="px-4 py-6 text-sm text-zinc-500">No registered students.</td></tr>
+			{/each}
+		</tbody>
+	</table>
+</div>
 
-	<h2 class="mt-8 text-lg font-semibold text-zinc-100" id="admin-jobs">Admin: jobs</h2>
-	<p class="mt-1 text-sm text-zinc-400">
-		Delete any single job, whoever owns it: its files, downloads and Ollama model are removed, and log lines about it are
-		scrubbed. Queued, running or paused jobs must be cancelled first.
-	</p>
-	<div class="card mt-3 overflow-x-auto">
-		<table class="w-full text-left text-sm">
-			<thead class="text-xs uppercase text-zinc-500">
-				<tr><th class="px-4 py-2">Job</th><th class="px-4 py-2">Owner</th><th class="px-4 py-2">Type</th><th class="px-4 py-2">Status</th><th class="px-4 py-2">Submitted</th><th class="px-4 py-2"></th></tr>
-			</thead>
-			<tbody class="divide-y divide-border-subtle">
-				{#each data.jobs as j (j.id)}
-					<tr>
-						<td class="px-4 py-2 font-mono text-xs"><a class="text-sky-300 hover:underline" href="/jobs/{j.id}">{j.id}</a></td>
-						<td class="px-4 py-2 text-zinc-200">{j.owner}</td>
-						<td class="px-4 py-2 text-zinc-300">{j.type}</td>
-						<td class="px-4 py-2 text-zinc-300">{j.status}{j.pending ? ` (${j.pending}…)` : ''}</td>
-						<td class="px-4 py-2 text-zinc-400">{new Date(j.submittedAt).toLocaleString()}</td>
-						<td class="px-4 py-2 text-right">
-							{#if canDeleteJob(j)}
-								<button class="btn-danger px-2 py-1 text-xs" onclick={() => openJobDelete(j)} aria-label="Admin delete job {j.id}">Delete</button>
-							{:else}
-								<span class="text-xs text-zinc-500">cancel first</span>
-							{/if}
-						</td>
-					</tr>
-				{:else}
-					<tr><td colspan="6" class="px-4 py-6 text-sm text-zinc-500">No jobs.</td></tr>
-				{/each}
-			</tbody>
-		</table>
-	</div>
-{/if}
+<h2 class="mt-8 text-lg font-semibold text-zinc-100" id="admin-admins">Admin: admins</h2>
+<p class="mt-1 text-sm text-zinc-400">
+	Admins can manage this page and never lose access. The built-in teacher account is permanent; extra admins must be
+	@warriorlife.net addresses.
+</p>
+<div class="card mt-3 divide-y divide-border-subtle">
+	{#each data.admins as a (a.email)}
+		<div class="flex items-center justify-between px-4 py-3">
+			<div>
+				<p class="text-sm text-zinc-100">{a.email}</p>
+				<p class="text-xs text-zinc-500">{a.permanent ? 'Permanent' : 'Extra admin'}</p>
+			</div>
+			{#if a.permanent}
+				<span class="text-xs text-zinc-500">Permanent</span>
+			{:else if a.email === data.adminEmail}
+				<span class="text-xs text-zinc-500">you</span>
+			{:else}
+				<button
+					class="btn-danger px-2 py-1 text-xs"
+					disabled={removingAdmin !== null}
+					onclick={() => removeAdminAccount(a.email)}
+					aria-label="Remove admin {a.email}"
+				>Remove</button>
+			{/if}
+		</div>
+	{/each}
+</div>
+<div class="mt-3 flex items-center gap-2">
+	<input
+		class="input"
+		type="email"
+		placeholder="name@warriorlife.net"
+		aria-label="New admin email"
+		bind:value={newAdminEmail}
+		onkeydown={(e) => { if (e.key === 'Enter') addAdminAccount(); }}
+	/>
+	<button class="btn-secondary" onclick={addAdminAccount} disabled={addingAdmin}>
+		{addingAdmin ? 'Adding…' : 'Add admin'}
+	</button>
+</div>
+
+<h2 class="mt-8 text-lg font-semibold text-zinc-100" id="admin-jobs">Admin: jobs</h2>
+<p class="mt-1 text-sm text-zinc-400">
+	Delete any single job, whoever owns it: its files, downloads and Ollama model are removed, and log lines about it are
+	scrubbed. Queued, running or paused jobs must be cancelled first.
+</p>
+<div class="card mt-3 overflow-x-auto">
+	<table class="w-full text-left text-sm">
+		<thead class="text-xs uppercase text-zinc-500">
+			<tr><th class="px-4 py-2">Job</th><th class="px-4 py-2">Owner</th><th class="px-4 py-2">Type</th><th class="px-4 py-2">Status</th><th class="px-4 py-2">Submitted</th><th class="px-4 py-2"></th></tr>
+		</thead>
+		<tbody class="divide-y divide-border-subtle">
+			{#each data.jobs as j (j.id)}
+				<tr>
+					<td class="px-4 py-2 font-mono text-xs"><a class="text-sky-300 hover:underline" href="/jobs/{j.id}">{j.id}</a></td>
+					<td class="px-4 py-2 text-zinc-200">{j.owner}</td>
+					<td class="px-4 py-2 text-zinc-300">{j.type}</td>
+					<td class="px-4 py-2 text-zinc-400">{j.status}{j.pending ? ` (${j.pending}…)` : ''}</td>
+					<td class="px-4 py-2 text-zinc-400">{new Date(j.submittedAt).toLocaleString()}</td>
+					<td class="px-4 py-2 text-right">
+						{#if canDeleteJob(j)}
+							<button class="btn-danger px-2 py-1 text-xs" onclick={() => openJobDelete(j)} aria-label="Admin delete job {j.id}">Delete</button>
+						{:else}
+							<span class="text-xs text-zinc-500">cancel first</span>
+						{/if}
+					</td>
+				</tr>
+			{:else}
+				<tr><td colspan="6" class="px-4 py-6 text-sm text-zinc-500">No jobs.</td></tr>
+			{/each}
+		</tbody>
+	</table>
+</div>
 
 <dialog bind:this={jobDialog} class="w-full max-w-md rounded-lg border border-red-900 bg-bg-elevated p-0 text-zinc-200 backdrop:bg-black/70">
 	<div class="p-5">

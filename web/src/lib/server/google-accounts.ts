@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { chmod } from 'node:fs/promises';
 import path from 'node:path';
 import { AUTH_DIR } from './auth';
+import { ADMIN_EMAIL, isAnyAdminEmail } from './admins';
 import { readJsonFile, writeJsonAtomic } from './moonshine-paths';
 
 /**
@@ -24,14 +25,11 @@ export interface GoogleAccountRecord {
 	emailH: string;
 	name: string | null;
 	createdAt: string;
-	/** Access flag; missing means allowed (default true). The admin account may not be disallowed. */
+	/** Access flag; missing means allowed (default true). Admins may never be disallowed. */
 	allowed?: boolean;
 }
 
-/** The teacher account that is always an admin and may never be disallowed. */
-export const ADMIN_EMAIL = 'bmull@warriorlife.net';
-
-/** True when the given email is the admin account (case-insensitive, trimmed). */
+/** True when the given email is the built-in admin account (case-insensitive, trimmed). */
 export function isAdminEmail(email: string | null | undefined): boolean {
 	return typeof email === 'string' && email.trim().toLowerCase() === ADMIN_EMAIL;
 }
@@ -197,28 +195,28 @@ export async function listAccountViews(): Promise<GoogleAccountView[]> {
 
 export type SetAllowedResult = 'ok' | 'not-found' | 'admin';
 
-/** Set the access flag on one account. Refuses to disallow the admin account itself. */
+/** Set the access flag on one account. Refuses to disallow any admin (built-in or extra). */
 export async function setAllowed(uuid: string, allowed: boolean): Promise<SetAllowedResult> {
 	const p = getPii();
 	const accounts = await loadAccounts();
 	const record = accounts.find((a) => a.uuid === uuid);
 	if (!record) return 'not-found';
-	if (!allowed && isAdminEmail(p.open(record.email))) return 'admin';
+	if (!allowed && (await isAnyAdminEmail(p.open(record.email)))) return 'admin';
 	record.allowed = allowed;
 	await saveAccounts(accounts);
 	return 'ok';
 }
 
 /**
- * True when a signed-in session's Google account has been disallowed and is not the
- * admin account. Missing records and missing flags are treated as allowed.
+ * True when a signed-in session's Google account has been disallowed and is not an
+ * admin (built-in or extra). Missing records and missing flags are treated as allowed.
  */
 export async function isAccessDisabled(uuid: string): Promise<boolean> {
 	try {
 		const p = getPii();
 		const record = (await loadAccounts()).find((a) => a.uuid === uuid);
 		if (!record || record.allowed !== false) return false;
-		return !isAdminEmail(p.open(record.email));
+		return !(await isAnyAdminEmail(p.open(record.email)));
 	} catch {
 		return false;
 	}
