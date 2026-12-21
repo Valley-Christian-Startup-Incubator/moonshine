@@ -39,14 +39,14 @@
 	const short = (s: string) => (s.length > 28 ? `${s.slice(0, 27)}…` : s);
 	const phrases = $derived(
 		type === 'train'
-			? ['Read a training question', 'Compare with the Teacher’s answer', 'Adjust the Student a little']
+			? ['Read a training question', 'Compare with the TEACHER’s answer', 'Adjust the Student a little']
 			: [
 					docNames.length ? `Read a section of ${short(docNames[0])}` : 'Follow the PROMPT',
 					'Write a question and its answer',
 					'Re-solve it to check'
 				]
 	);
-	const actor = $derived(type === 'train' ? 'Student · learning from examples' : 'Teacher · writing questions');
+	const actor = $derived(type === 'train' ? 'Student · learning from examples' : 'TEACHER · writing questions');
 	const headline = $derived.by(() => {
 		switch (status) {
 			case 'queued':
@@ -60,7 +60,7 @@
 			case 'cancelled':
 				return 'Cancelled.';
 			default:
-				return type === 'train' ? 'The Student is learning.' : 'The Teacher is writing questions.';
+				return type === 'train' ? 'The Student is learning.' : 'The TEACHER is writing questions.';
 		}
 	});
 	const detail = $derived(

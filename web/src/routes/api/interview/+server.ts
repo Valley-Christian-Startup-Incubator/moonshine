@@ -12,6 +12,6 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		return json(await runInterviewTurn(messages));
 	} catch (error) {
 		console.error('Interview turn failed:', error);
-		return json({ error: 'The teacher model is unavailable. Ask an instructor to check Ollama.' }, { status: 503 });
+		return json({ error: 'The TEACHER model is unavailable. Ask an instructor to check Ollama.' }, { status: 503 });
 	}
 };

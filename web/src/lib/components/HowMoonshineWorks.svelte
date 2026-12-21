@@ -49,7 +49,7 @@
 					{#if s.id === 'prompt'}
 						Answer an AI’s questions to create your training prompt.
 					{:else if s.id === 'questions'}
-						The teacher uses your prompt to write practice questions and answers.
+						The TEACHER uses your prompt to write practice questions and answers.
 					{:else}
 						Train your small model on those examples, then test its answers.
 					{/if}

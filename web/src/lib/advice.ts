@@ -135,7 +135,7 @@ export function computeAdvice(
 			id: 'dropped',
 			title: 'Accuracy went down: check the answer key and question variety',
 			action:
-				'Open the Example answers and the Evaluation report and look for questions where the Teacher’s reference answer is wrong or ambiguous; drop or fix those, and generate questions that cover more varied topics and formats.',
+				'Open the Example answers and the Evaluation report and look for questions where the TEACHER’s reference answer is wrong or ambiguous; drop or fix those, and generate questions that cover more varied topics and formats.',
 			why: `${method === 'rubric' ? `${metricLabel} pass rate` : metricLabel} went from ${pct(base)} to ${pct(trained)} (${pts(changePts)}, ${report.untrained?.correct ?? '?'} → ${report.trained?.correct ?? '?'} of ${n0(nEval)}).${withinNoise ? ` On ${n0(nEval)} questions a change under about ${noisePts!.toFixed(1)} points is within noise, so treat this as “no real change” rather than a real loss.` : ''}`,
 			priority: 90
 		});
@@ -146,7 +146,7 @@ export function computeAdvice(
 			id: 'high-start',
 			title: 'The model already knew this subject: make the questions harder or more specific',
 			action:
-				'Generate harder or more niche questions (multi-step problems, the tricky cases students miss), or upload source documents so questions cover material the base model does not know. Near 100% on a general subject is capped by the Teacher’s own accuracy.',
+				'Generate harder or more niche questions (multi-step problems, the tricky cases students miss), or upload source documents so questions cover material the base model does not know. Near 100% on a general subject is capped by the TEACHER’s own accuracy.',
 			why: `The untrained ${sizeLabel} model already scored ${pct(base)} (${letterGrade(base)}), and training changed it by ${pts(changePts)}. Training mostly taught the answer style, not new knowledge.`,
 			priority: 85
 		});
@@ -228,7 +228,7 @@ export function computeAdvice(
 	if (rBase != null && rTrained != null && rTrained < rBase - 0.1) {
 		tips.push({
 			id: 'reasoning',
-			title: 'Ask the Teacher for fuller worked reasoning',
+			title: 'Ask the TEACHER for fuller worked reasoning',
 			action:
 				method === 'rubric'
 					? 'The Student copies the length and style of the training answers. Change the question-generation prompt so every completion is complete and specific (the points a good coach would cover), then regenerate.'
@@ -244,7 +244,7 @@ export function computeAdvice(
 			title: 'For a niche subject, upload the official documents',
 			action:
 				'If this subject depends on specific material (a textbook chapter, handbook, rules or course notes), upload those documents in Generate Questions so questions and grading follow the source.',
-			why: `These questions came from the Teacher’s general knowledge (no source documents were used), and the trained score is ${pct(trained)}.`,
+			why: `These questions came from the TEACHER’s general knowledge (no source documents were used), and the trained score is ${pct(trained)}.`,
 			priority: 45
 		});
 	}
@@ -253,7 +253,7 @@ export function computeAdvice(
 		tips.push({
 			id: 'keep-going',
 			title: 'The recipe works: scale it up',
-			action: 'Keep these settings and add more questions on the topics it still misses (see the Teacher’s analysis below if present).',
+			action: 'Keep these settings and add more questions on the topics it still misses (see the TEACHER’s analysis below if present).',
 			why: `Training raised the score by ${pts(changePts)}, from ${pct(base)} to ${pct(trained)}.`,
 			priority: 60
 		});

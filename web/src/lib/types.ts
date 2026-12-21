@@ -32,7 +32,7 @@ export const CHECK_MODES = ['strict', 'quality', 'off'] as const;
 export type CheckMode = (typeof CHECK_MODES)[number];
 export const CHECK_MODE_LABELS: Record<CheckMode, string> = { strict: 'Strict', quality: 'Quality only', off: 'Off' };
 export const CHECK_MODE_HELP: Record<CheckMode, string> = {
-	strict: 'One right answer: math, science, facts. The Teacher re-solves every question and drops any whose answers disagree.',
+	strict: 'One right answer: math, science, facts. The TEACHER re-solves every question and drops any whose answers disagree.',
 	quality: 'Coaching, conversation, writing. Checks safety and your rules, allows varied answers.',
 	off: 'Fastest, no checking. Only broken lines and repeats are removed.'
 };
@@ -53,11 +53,11 @@ export const GRADING_METHODS = ['exact', 'rubric'] as const;
 export type GradingMethod = (typeof GRADING_METHODS)[number];
 export const GRADING_LABELS: Record<GradingMethod, string> = {
 	exact: 'Final answer correct',
-	rubric: 'Answer quality (Teacher-graded)'
+	rubric: 'Answer quality (TEACHER-graded)'
 };
 export const GRADING_HELP: Record<GradingMethod, string> = {
 	exact: 'Exact final-answer grading: an answer counts only if its final answer matches the answer key (right for math, science and facts).',
-	rubric: 'Teacher rubric grading: open-ended answers (coaching, conversation) are scored 1–5 against the reference answer and your PROMPT’s role, scope and rules; 4 or 5 is a pass.'
+	rubric: 'TEACHER rubric grading: open-ended answers (coaching, conversation) are scored 1–5 against the reference answer and your PROMPT’s role, scope and rules; 4 or 5 is a pass.'
 };
 export const GRADING_SOURCE_LABELS: Record<string, string> = {
 	param: 'set on the job',

@@ -214,11 +214,11 @@
 				<p class="text-xs font-semibold uppercase tracking-widest text-sky-400">Path 1</p>
 				<h3 class="mb-2 text-base font-semibold text-zinc-100">Chat here in Moonshine</h3>
 				<ol class="mb-4 list-decimal space-y-1 pl-5 text-sm text-zinc-400">
-					<li>Answer the teacher’s questions in the chat below.</li>
+					<li>Answer the teaching AI’s (TEACHER) questions in the chat below.</li>
 					<li>Review the finished prompt when it appears below the chat.</li>
 					<li>Click “Use it in step 2” to generate training examples.</li>
 				</ol>
-				<p class="mb-3 text-xs text-zinc-500">The teacher runs on the school server. The interview instructions are already loaded.</p>
+				<p class="mb-3 text-xs text-zinc-500">The TEACHER runs on the school server. The interview instructions are already loaded.</p>
 				{#key data.userName}
 					<InterviewChat teacher={data.teacher} ownerName={data.userName ?? 'you'} {onPrompt} />
 				{/key}
@@ -264,7 +264,7 @@
 	<section class="mt-2 max-w-2xl">
 		<h2 class="text-lg font-semibold text-zinc-100">This step: Generate Questions</h2>
 		<p class="mt-2 text-sm text-zinc-400">
-			The teacher model (<span class="font-mono text-zinc-300">{data.teacher}</span>) follows your PROMPT and writes
+			The TEACHER model (<span class="font-mono text-zinc-300">{data.teacher}</span>) follows your PROMPT and writes
 			practice questions with worked answers, one per line in a .jsonl file.
 		</p>
 		<form method="POST" action="?/generate" enctype="multipart/form-data" class="card mt-4 space-y-5 p-5" use:enhance={submitEnhance}>
@@ -298,14 +298,14 @@
 					aria-describedby="docs-help"
 				/>
 				<p id="docs-help" class="mt-1.5 text-xs leading-5 text-zinc-500">
-					PDF, .txt or .md files, such as a game manual, rules, or official NASA documents. The Teacher reads a
+					PDF, .txt or .md files, such as a game manual, rules, or official NASA documents. The TEACHER reads a
 					section of these while writing each batch of questions, so the questions are based on the real facts. The
 					Student never sees the documents: it has to learn the facts from the questions. Leave empty to generate
 					from your PROMPT alone.
 				</p>
 				{#if docNames.length && !docInfo?.bad.length}
 					<fieldset class="mt-3 rounded-md border border-border-subtle px-3 py-2" id="doc-roles">
-						<legend class="px-1 text-xs font-medium text-zinc-300">How much should the Teacher use each document?</legend>
+						<legend class="px-1 text-xs font-medium text-zinc-300">How much should the TEACHER use each document?</legend>
 						<ul class="space-y-2">
 							{#each docNames as name, i (i)}
 								<li class="flex flex-wrap items-center justify-between gap-2">
@@ -319,7 +319,7 @@
 							{/each}
 						</ul>
 						<p class="mt-2 text-xs leading-5 text-zinc-500">
-							The Teacher writes each batch of questions from one part of your documents. <strong class="text-zinc-300">Main</strong>
+							The TEACHER writes each batch of questions from one part of your documents. <strong class="text-zinc-300">Main</strong>
 							documents are used about 3 times as often as Supporting ones; use Main for the official document your model is
 							about. <strong class="text-zinc-300">Background</strong> documents are used only a little, and only for facts related
 							to your topic (good for a general school profile or handbook). If you are not sure, leave everything on Supporting.
@@ -360,9 +360,9 @@
 				<input id="count" class="input w-40" type="number" name="count" min="1" max={data.maxCount} bind:value={count} required />
 				<p class="mt-1.5 text-xs text-zinc-500" id="generate-estimate">
 					Estimated time: <span class="text-zinc-300">{estimate}</span> (about {perItemLo.toFixed(1)}–{perItemHi.toFixed(1)} seconds per
-					question{docInfo && !docInfo.bad.length ? ' with source documents' : ''}){#if mode === 'strict'}. That includes the answer check: the Teacher
+					question{docInfo && !docInfo.bad.length ? ' with source documents' : ''}){#if mode === 'strict'}. That includes the answer check: the TEACHER
 					re-solves every question on its own and replaces any whose answers disagree{:else if mode === 'quality'}. That includes the quality check:
-					the Teacher reviews every question for safety and your rules and replaces any it drops{:else}, with no answer check{/if}. You can close this page; the job runs
+					the TEACHER reviews every question for safety and your rules and replaces any it drops{:else}, with no answer check{/if}. You can close this page; the job runs
 					in the queue and you can pause it.
 				</p>
 			</div>
@@ -404,11 +404,11 @@
 					{#if pairInfo.valid >= 10}
 						<p class="mt-1 text-xs text-zinc-500" id="train-grading-hint">
 							{#if pairInfo.rubric > pairInfo.valid / 2}
-								Grading: {GRADING_LABELS.rubric}. These questions were made with a Quality-only or Off answer check, so the Teacher scores each answer 1–5 against the reference and your rules instead of checking a single final answer.
+								Grading: {GRADING_LABELS.rubric}. These questions were made with a Quality-only or Off answer check, so the TEACHER scores each answer 1–5 against the reference and your rules instead of checking a single final answer.
 							{:else if pairInfo.strict > pairInfo.valid / 2}
 								Grading: {GRADING_LABELS.exact}. These questions were made with a Strict answer check.
 							{:else}
-								Grading: decided when the job runs. Exact final-answer grading if the answers end in a final answer, otherwise Teacher-graded answer quality.
+								Grading: decided when the job runs. Exact final-answer grading if the answers end in a final answer, otherwise TEACHER-graded answer quality.
 							{/if}
 						</p>
 					{/if}

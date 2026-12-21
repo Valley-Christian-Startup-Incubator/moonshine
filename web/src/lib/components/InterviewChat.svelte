@@ -55,7 +55,7 @@
 				body: JSON.stringify({ messages: history }),
 				signal: request.signal
 			});
-			if (!res.ok) throw new Error('The teacher did not answer. Try again or ask an instructor to check Ollama.');
+			if (!res.ok) throw new Error('The TEACHER did not answer. Try again or ask an instructor to check Ollama.');
 			const data = replySchema.parse(await res.json());
 			messages.push({ role: 'assistant', content: data.reply });
 			if (data.prompt) prompt = data.prompt;
@@ -97,7 +97,7 @@
 	}
 
 	const transcript = $derived(
-		messages.map((m) => `## ${m.role === 'user' ? 'You' : 'Teacher'}\n\n${m.content}`).join('\n\n')
+		messages.map((m) => `## ${m.role === 'user' ? 'You' : 'TEACHER'}\n\n${m.content}`).join('\n\n')
 			+ (input ? `\n\n## Unsent reply\n\n${input}` : '')
 	);
 
@@ -125,7 +125,7 @@
 		}
 		if (messages.length === 0) ask([]);
 		else {
-			if (messages.at(-1)?.role === 'user') error = 'Your last reply was saved, but the teacher’s response did not finish. Try again to continue.';
+			if (messages.at(-1)?.role === 'user') error = 'Your last reply was saved, but the TEACHER’s response did not finish. Try again to continue.';
 			scrollDown();
 		}
 		return () => request.abort();
@@ -145,7 +145,7 @@
 		{:else}{restored ? 'Saved interview restored. ' : ''}Chat and drafts save in this browser as {ownerName}. Close this tab and return here to continue.{/if}
 	</p>
 	<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-2 text-xs text-zinc-500">
-		<span>Interview with the teacher model <span class="font-mono text-zinc-300">{teacher}</span></span>
+		<span>Interview with the TEACHER model <span class="font-mono text-zinc-300">{teacher}</span></span>
 		<div class="flex shrink-0 gap-3">
 			<button type="button" class="hover:text-zinc-200" onclick={downloadTranscript} disabled={!messages.length && !input}>Download transcript</button>
 			<button type="button" class="hover:text-zinc-200" onclick={restart} disabled={busy}>Start over</button>
@@ -163,7 +163,7 @@
 			</div>
 		{/each}
 		{#if busy}
-			<p class="text-sm text-zinc-500">The teacher is thinking… (this can take up to a minute)</p>
+			<p class="text-sm text-zinc-500">The TEACHER is thinking… (this can take up to a minute)</p>
 		{/if}
 		{#if error}
 			<div class="rounded-md bg-red-950 px-3 py-2 text-sm text-red-300">

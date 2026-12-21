@@ -36,7 +36,7 @@
 	const REASON_LABELS: Record<string, string> = {
 		letter_mismatch: 'different choice letter',
 		number_mismatch: 'different number',
-		judge_different: 'different answer (Teacher judged)',
+		judge_different: 'different answer (TEACHER judged)',
 		no_answer: 'no clear answer when re-solved',
 		invalid_question: 'question has no single correct answer',
 		not_in_source: 'answer not in the source section',
@@ -188,12 +188,12 @@
 		<h2 class="label">Answer check: <span class="text-zinc-100">{CHECK_MODE_LABELS[chk.mode]}</span></h2>
 		<p class="text-sm text-zinc-400">
 			{#if chk.mode === 'quality'}
-				The Teacher reviewed every question for safety, topic, your PROMPT's rules and writing quality. Answers may vary;
+				The TEACHER reviewed every question for safety, topic, your PROMPT's rules and writing quality. Answers may vary;
 				it did not require one right answer.
 			{:else if chk.mode === 'off'}
 				No answer check: only broken lines and repeats were removed.
 			{:else}
-				The Teacher re-solved every question on its own, without seeing the answer it wrote, and kept only the ones where
+				The TEACHER re-solved every question on its own, without seeing the answer it wrote, and kept only the ones where
 				both answers agree.
 			{/if}
 		</p>
@@ -207,10 +207,10 @@
 		{#if chk.mode === 'strict'}
 		<p class="mt-2 text-xs text-zinc-500">
 			"I don't know" answers are questions your documents don't answer, where the answer says so and points to the right
-			person or place. They are kept when the Teacher confirms the source really doesn't have that information{chk.refusalsChecked
+			person or place. They are kept when the TEACHER confirms the source really doesn't have that information{chk.refusalsChecked
 				? ` (${chk.refusalsKept.toLocaleString()} of ${chk.refusalsChecked.toLocaleString()} kept)`
 				: ''}.{#if chk.supportKept}
-				{' '}{chk.supportKept.toLocaleString()} other answer{chk.supportKept === 1 ? ' was' : 's were'} kept after the Teacher found {chk.supportKept === 1 ? 'it' : 'them'} in the source on a second look.{/if}
+				{' '}{chk.supportKept.toLocaleString()} other answer{chk.supportKept === 1 ? ' was' : 's were'} kept after the TEACHER found {chk.supportKept === 1 ? 'it' : 'them'} in the source on a second look.{/if}
 		</p>
 		{/if}
 		{#if Object.keys(chk.reasons).length}
@@ -253,7 +253,7 @@
 	<section class="card mt-5 p-4" id="source-documents">
 		<h2 class="label">Source documents</h2>
 		<p class="text-sm text-zinc-400">
-			Grounded job: the Teacher wrote each batch from one section of these documents. The Student never sees them.
+			Grounded job: the TEACHER wrote each batch from one section of these documents. The Student never sees them.
 		</p>
 		<ul class="mt-2 space-y-1 text-sm">
 			{#each job.docNames as name, i (i)}
@@ -317,10 +317,10 @@
 		{/if}
 		{#if r}
 			<p class="mt-3 text-sm text-zinc-400">
-				Tested on {r.data?.n_eval} held-out questions it never trained on ({r.data?.n_train} used for training). The teacher graded each answer.
+				Tested on {r.data?.n_eval} held-out questions it never trained on ({r.data?.n_train} used for training). The TEACHER graded each answer.
 			</p>
 			<p class="mt-2 text-sm text-zinc-400" id="grading-method">
-				Grading: <span class="font-semibold text-zinc-100">{gMethod === 'rubric' ? 'Teacher rubric (answer quality)' : 'Exact final answer'}</span>
+				Grading: <span class="font-semibold text-zinc-100">{gMethod === 'rubric' ? 'TEACHER rubric (answer quality)' : 'Exact final answer'}</span>
 				{#if gradingInfo?.source}<span class="text-zinc-500"> · {GRADING_SOURCE_LABELS[gradingInfo.source] ?? gradingInfo.source}{gradingInfo.check_mode ? ` (${CHECK_MODE_LABELS[gradingInfo.check_mode as keyof typeof CHECK_MODE_LABELS] ?? gradingInfo.check_mode})` : ''}{#if gradingInfo.source_job} · from <a class="underline" href="/jobs/{gradingInfo.source_job}">{gradingInfo.source_job}</a>{/if}</span>{/if}
 				<span class="block text-xs text-zinc-500">{GRADING_HELP[gMethod]}</span>
 			</p>
@@ -374,9 +374,9 @@
 					{/if}
 					{#if teacherAdvice}
 						<div class="mt-5 border-t border-border-subtle pt-4" id="teacher-analysis">
-							<h3 class="text-base font-semibold text-zinc-100">Teacher's analysis of missed questions</h3>
+							<h3 class="text-base font-semibold text-zinc-100">TEACHER's analysis of missed questions</h3>
 							<p class="mb-2 mt-0.5 text-xs text-zinc-500">
-								{teacherAdvice.teacher ?? 'The Teacher'} read {teacherAdvice.nSampled ?? '?'} of the {teacherAdvice.nWrong ?? '?'} held-out questions the trained model got wrong.
+								{teacherAdvice.teacher ?? 'The TEACHER'} read {teacherAdvice.nSampled ?? '?'} of the {teacherAdvice.nWrong ?? '?'} held-out questions the trained model got wrong.
 							</p>
 							<MiniMarkdown text={teacherAdvice.markdown ?? ''} />
 						</div>
