@@ -47,7 +47,7 @@ AUTO_PAUSE_START_GRACE_SEC = 6
 OLLAMA_MEM_REQUIRED_SAMPLES = 2
 OLLAMA_MEM_THRESHOLD_BYTES = 8 * 1024 ** 3
 OLLAMA_PS_TIMEOUT_SEC = 3
-OLLAMA_USING_TRAIN_PHASES = {"grade_base", "grade_trained"}
+OLLAMA_USING_TRAIN_PHASES = {"grade_base", "grade_trained", "advice"}
 AUTO_RESUME_CLEAR_SEC = 180
 TERMINAL = {"completed", "failed", "cancelled"}
 JOB_SCRIPTS = {"generate": "gen_questions.py", "train": "train_eval.py"}
@@ -240,7 +240,7 @@ def _is_ollama_using_phase(job_type, phase):
     """True when the job itself is expected to be using Ollama.
 
     Generate jobs always use the teacher. Train jobs only use Ollama while
-    grading (grade_base / grade_trained); every other phase -- train, loss,
+    grading (grade_base / grade_trained) and advice; every other phase -- train, loss,
     answer_*, report, fuse, register, gguf, advice, split, or unknown --
     does not, so any loaded model there is someone else's.
     """

@@ -159,7 +159,7 @@ class OllamaMemTriggerTests(AutoPauseTestCase):
         self.assertIn("ollama_mem", self._triggers(job_id, "generate", models=models))
 
     def test_train_grade_phases_only_teacher_does_not_pause(self):
-        for phase in ("grade_base", "grade_trained"):
+        for phase in ("grade_base", "grade_trained", "advice"):
             with self.subTest(phase=phase):
                 job_id = self._write_job("train", phase=phase, state_teacher=TEACHER)
                 reasons = self._triggers(job_id, "train", models=[_model(TEACHER, 19.0)])
@@ -167,6 +167,11 @@ class OllamaMemTriggerTests(AutoPauseTestCase):
 
     def test_train_grade_phase_teacher_plus_other_pauses(self):
         job_id = self._write_job("train", phase="grade_base", state_teacher=TEACHER)
+        models = [_model(TEACHER, 19.0), _model("qwen4-64k:latest", 35.0)]
+        self.assertIn("ollama_mem", self._triggers(job_id, "train", models=models))
+
+    def test_train_advice_phase_teacher_plus_other_pauses(self):
+        job_id = self._write_job("train", phase="advice", state_teacher=TEACHER)
         models = [_model(TEACHER, 19.0), _model("qwen4-64k:latest", 35.0)]
         self.assertIn("ollama_mem", self._triggers(job_id, "train", models=models))
 
