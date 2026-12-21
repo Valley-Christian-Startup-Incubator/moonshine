@@ -45,6 +45,9 @@ PY = sys.executable
 POLL = 1.5
 STOP_GRACE_SEC = 90
 AUTO_PAUSE_CHECK_SEC = 6
+AUTO_PAUSE_START_GRACE_SEC = 6
+OLLAMA_BUSY_REQUIRED_SAMPLES = 2
+OLLAMA_BUSY_CPU_THRESHOLD = 20.0
 AUTO_RESUME_CLEAR_SEC = 180
 SWAP_SAMPLE_SEC = 60
 SWAP_ACTIVE_MB = 10 * 1024
@@ -181,57 +184,193 @@ def _opencode_check():
     return False
 
 
-def _ollama_busy_check():
+def _normalize_model_name(name):
+    """Ollama treats a bare name as ``name:latest``; compare case-insensitively."""
+    if not isinstance(name, str) or not name.strip():
+        return ""
+    name = name.strip()
+    if ":" not in name.rsplit("/", 1)[-1]:
+        name += ":latest"
+    return name.lower()
+
+
+def _is_pinned_model(model, now=None):
+    exp = model.get("expires_at") if isinstance(model, dict) else None
+    if not isinstance(exp, str):
+        return False
     try:
-        with urllib.request.urlopen("http://127.0.0.1:11434/api/ps", timeout=3) as r:
-            models = (json.loads(r.read().decode())).get("models") or []
+        dt = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt - (now or datetime.now(timezone.utc)) > timedelta(days=365)
     except Exception:  # noqa: BLE001
         return False
+
+
+def _teacher_model_for_job(job_id=None, meta=None, teacher_cache=None):
+    """The running job's own teacher, or None if it cannot be determined.
+
+    Order: results/<job_id>/state.json (train_eval records ``teacher`` once
+    grading starts), then the job's meta.json, then Moonshine's configured
+    TEACHER_MODEL, then mc.pick_teacher() (that env setting, else the largest
+    Ollama model). The pick_teacher() fallback is cached per job_id: it can
+    hit /api/tags and /api/show, while state.json is re-read every time so a
+    teacher recorded mid-job supersedes it.
+    """
+    if job_id:
+        state = mc.read_json(os.path.join(mc.RESULTS_DIR, job_id, "state.json"), {}) or {}
+        teacher = state.get("teacher") if isinstance(state, dict) else None
+        if isinstance(teacher, str) and teacher.strip():
+            return teacher.strip()
+        if meta is None:
+            meta = mc.read_json(os.path.join(mc.JOBS_DIR, job_id, "meta.json"), {}) or {}
+    if isinstance(meta, dict):
+        for source in (meta, meta.get("params")):
+            if isinstance(source, dict):
+                for key in ("teacher", "TEACHER_MODEL", "teacher_model", "TEACHER"):
+                    value = source.get(key)
+                    if isinstance(value, str) and value.strip() and value.strip().lower() != "auto":
+                        return value.strip()
+    try:
+        configured = mc.setting("TEACHER_MODEL")
+    except Exception:  # noqa: BLE001
+        configured = None
+    if isinstance(configured, str) and configured.strip() and configured.strip().lower() != "auto":
+        return configured.strip()
+    if teacher_cache is not None and job_id and job_id in teacher_cache:
+        return teacher_cache[job_id]
+    try:
+        picked = mc.pick_teacher()
+    except Exception:  # noqa: BLE001
+        return None
+    if isinstance(picked, str) and picked.strip():
+        if teacher_cache is not None and job_id:
+            teacher_cache[job_id] = picked.strip()
+        return picked.strip()
+    return None
+
+
+def _ollama_busy_detail(job_id=None, teacher=None, meta=None, teacher_cache=None):
+    """Return (busy, offenders) for non-teacher Ollama activity.
+
+    Only runner/llama-server CPU for models that are neither the job's own
+    teacher nor pinned (expires_at > 365 days out) counts. ``ollama serve``
+    (the daemon) and any other process merely mentioning "ollama" (e.g. the
+    watchdog) never count. A llama-server's --model is a blob path with no
+    model name, so it is attributed to a loaded non-teacher model when there
+    is exactly one; when only the teacher (or pinned models) is loaded it is
+    ignored as the teacher's own runner.
+    """
+    try:
+        with urllib.request.urlopen(f"{mc.OLLAMA_URL.rstrip('/')}/api/ps", timeout=3) as r:
+            models = (json.loads(r.read().decode())).get("models") or []
+    except Exception:  # noqa: BLE001
+        return False, []
     if not models:
-        return False
+        return False, []
     now = datetime.now(timezone.utc)
-    non_pinned = []
+    pinned_names, non_pinned = set(), []
+    loaded_by_norm = {}
     for model in models:
-        pinned = False
-        exp = model.get("expires_at") if isinstance(model, dict) else None
-        if isinstance(exp, str):
-            try:
-                dt = datetime.fromisoformat(exp.replace("Z", "+00:00"))
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=timezone.utc)
-                if dt - now > timedelta(days=365):
-                    pinned = True
-            except Exception:  # noqa: BLE001
-                pass
-        if not pinned:
+        if not isinstance(model, dict):
+            continue
+        name = model.get("name") or model.get("model")
+        if not name:
+            continue
+        loaded_by_norm[_normalize_model_name(name)] = name
+        if _is_pinned_model(model, now):
+            pinned_names.add(_normalize_model_name(name))
+        else:
             non_pinned.append(model)
-    if not non_pinned:
-        return False
+    if teacher is None:
+        teacher = _teacher_model_for_job(job_id, meta, teacher_cache)
+    teacher_norm = _normalize_model_name(teacher) if teacher else ""
+
+    def _is_teacher(name):
+        return bool(teacher_norm and _normalize_model_name(name) == teacher_norm)
+
+    non_teacher = [m for m in non_pinned if not _is_teacher(m.get("name") or m.get("model"))]
     try:
         out = subprocess.run(["ps", "-axo", "pcpu=,comm=,args="], capture_output=True, text=True, timeout=3).stdout
     except Exception:  # noqa: BLE001
-        return True  # CPU unknown: treat a loaded non-pinned model as busy
-    if not (out or "").strip():
-        return True
-    total, seen = 0.0, False
+        out = None
+    if not out or not out.strip():
+        # CPU unknown: busy only if a non-teacher, non-pinned model is loaded.
+        offenders = [{"model": m.get("name") or m.get("model"), "cpu": None} for m in non_teacher]
+        if offenders:
+            mc.log(f"ollama_busy detected: {', '.join(o['model'] for o in offenders)} loaded "
+                   f"(CPU unknown)")
+        return bool(offenders), offenders
+    offenders = {}  # normalized model -> {"model": display name, "cpu": float}
     for line in out.splitlines():
         m = re.match(r"\s*(\d+(?:\.\d+)?)\s+(.*)", line)
         if not m:
             continue
-        rest = m.group(2)
-        if "ollama" in rest or "llama-server" in rest:
-            total += float(m.group(1))
-            seen = True
-    return seen and total > 20.0
+        cpu = float(m.group(1))
+        tokens = m.group(2).split()
+        exe_idx = next((i for i, t in enumerate(tokens) if os.path.basename(t) in ("ollama", "llama-server")), None)
+        if exe_idx is None:
+            continue
+        exe, args = os.path.basename(tokens[exe_idx]), tokens[exe_idx + 1:]
+        if exe == "ollama" and args and args[0] == "serve":
+            continue  # the daemon itself, not a model runner
+        if exe == "llama-server":
+            if not non_teacher:
+                continue  # only the teacher (or pinned models) is loaded
+            if len(non_teacher) == 1:
+                display = non_teacher[0].get("name") or non_teacher[0].get("model")
+            else:
+                display = "llama-server (unattributed)"
+            key = _normalize_model_name(display) or display
+            entry = offenders.setdefault(key, {"model": display, "cpu": 0.0})
+            entry["cpu"] += cpu
+            continue
+        model_name = None
+        for i, token in enumerate(args):
+            if token == "--model" and i + 1 < len(args):
+                model_name = args[i + 1]
+                break
+            if token.startswith("--model="):
+                model_name = token.split("=", 1)[1]
+                break
+        if model_name is None:
+            for token in args:
+                if _normalize_model_name(token) in loaded_by_norm:
+                    model_name = loaded_by_norm[_normalize_model_name(token)]
+                    break
+        if model_name and (_is_teacher(model_name) or _normalize_model_name(model_name) in pinned_names):
+            continue
+        display = model_name or "ollama (unknown model)"
+        key = _normalize_model_name(display) or display
+        entry = offenders.setdefault(key, {"model": display, "cpu": 0.0})
+        entry["cpu"] += cpu
+    offender_list = list(offenders.values())
+    total = sum(o["cpu"] for o in offender_list)
+    if total > OLLAMA_BUSY_CPU_THRESHOLD:
+        detail = ", ".join(f"{o['model']} at {o['cpu']:.1f}% CPU" for o in offender_list)
+        note = f"; teacher {teacher} ignored" if teacher else ""
+        mc.log(f"ollama_busy detected: {detail} (total {total:.1f}% CPU{note})")
+        return True, offender_list
+    return False, offender_list
 
 
-def _heavy_cpu_check(job_pgid, job_type, heavy_state):
+def _ollama_busy_check(job_id=None, teacher=None, meta=None, teacher_cache=None):
+    return _ollama_busy_detail(job_id=job_id, teacher=teacher, meta=meta,
+                               teacher_cache=teacher_cache)[0]
+
+
+def _heavy_cpu_check(job_pgid, job_type, heavy_state, job_id=None, teacher_cache=None):
     try:
         out = subprocess.run(["ps", "-axo", "pid=,pcpu=,args="], capture_output=True, text=True, timeout=3).stdout
     except Exception:  # noqa: BLE001
         heavy_state["prev"] = set()
         return False
     offenders = set()
+    labels = {}
+    teacher_norm = ""
+    if job_type != "generate" and job_id:
+        teacher = _teacher_model_for_job(job_id, None, teacher_cache)
+        teacher_norm = _normalize_model_name(teacher) if teacher else ""
     for line in (out or "").splitlines():
         m = re.match(r"\s*(\d+)\s+(\d+(?:\.\d+)?)\s+(.*)", line)
         if not m or float(m.group(2)) <= 40:
@@ -254,23 +393,56 @@ def _heavy_cpu_check(job_pgid, job_type, heavy_state):
             continue
         if job_type == "generate" and ("ollama" in args or "llama-server" in args):
             continue
+        exe_idx = next((i for i, t in enumerate(parts) if os.path.basename(t) in ("ollama", "llama-server")), None)
+        if exe_idx is not None:
+            exe, rest = os.path.basename(parts[exe_idx]), parts[exe_idx + 1:]
+            if exe == "ollama" and rest and rest[0] == "serve":
+                continue  # the daemon itself
+            if teacher_norm and exe == "ollama":
+                model_name = None
+                for i, token in enumerate(rest):
+                    if token == "--model" and i + 1 < len(rest):
+                        model_name = rest[i + 1]
+                        break
+                    if token.startswith("--model="):
+                        model_name = token.split("=", 1)[1]
+                        break
+                if model_name and _normalize_model_name(model_name) == teacher_norm:
+                    continue  # the train job's own teacher runner
         offenders.add(pid)
+        labels[pid] = f"{os.path.basename(parts[exe_idx] if exe_idx is not None else parts[0])} (pid {pid}) at {float(m.group(2)):.1f}% CPU"
     prev = heavy_state.get("prev") or set()
     heavy_state["prev"] = offenders
-    return bool(offenders & prev)
+    both = offenders & prev
+    heavy_state["detail"] = ", ".join(labels[pid] for pid in sorted(both))
+    return bool(both)
 
 
-def _active_triggers(job_type, job_pgid, swap_state, heavy_state):
+def _active_triggers_detail(job_type, job_pgid, swap_state, heavy_state,
+                            job_id=None, teacher_cache=None):
+    """Return (reasons, ollama_offenders); offenders detail the ollama_busy hit."""
     reasons = []
+    ollama_offenders = []
     if _memory_pressure_check(swap_state):
         reasons.append("memory_pressure")
     if _opencode_check():
         reasons.append("opencode")
-    if job_type != "generate" and _ollama_busy_check():
-        reasons.append("ollama_busy")
-    if _heavy_cpu_check(job_pgid, job_type, heavy_state):
+    if job_type != "generate":
+        busy, ollama_offenders = _ollama_busy_detail(job_id=job_id, teacher_cache=teacher_cache)
+        if busy:
+            reasons.append("ollama_busy")
+        else:
+            ollama_offenders = []
+    if _heavy_cpu_check(job_pgid, job_type, heavy_state, job_id=job_id, teacher_cache=teacher_cache):
         reasons.append("heavy_cpu")
-    return reasons
+        if heavy_state.get("detail"):
+            ollama_offenders = list(ollama_offenders) + [{"model": "heavy_cpu: " + heavy_state["detail"], "cpu": None}]
+    return reasons, ollama_offenders
+
+
+def _active_triggers(job_type, job_pgid, swap_state, heavy_state, job_id=None, teacher_cache=None):
+    return _active_triggers_detail(job_type, job_pgid, swap_state, heavy_state,
+                                   job_id=job_id, teacher_cache=teacher_cache)[0]
 
 
 def memory_pressure_active():
@@ -281,16 +453,16 @@ def opencode_active():
     return _opencode_check()
 
 
-def ollama_busy():
-    return _ollama_busy_check()
+def ollama_busy(job_id=None, teacher=None):
+    return _ollama_busy_check(job_id=job_id, teacher=teacher)
 
 
 def heavy_cpu_active(job_pgid, job_type):
     return _heavy_cpu_check(job_pgid, job_type, _heavy_state)
 
 
-def active_triggers(job_type, job_pgid=None):
-    return _active_triggers(job_type, job_pgid, _swap_state, _heavy_state)
+def active_triggers(job_type, job_pgid=None, job_id=None):
+    return _active_triggers(job_type, job_pgid, _swap_state, _heavy_state, job_id=job_id)
 
 
 class Runner:
@@ -303,6 +475,9 @@ class Runner:
         self._swap_state = {"ts": None, "used": None}
         self._heavy_state = {"prev": set()}
         self._last_auto_check = 0.0
+        self._job_started_at = 0.0
+        self._ollama_busy_streak = 0
+        self._teacher_cache: dict = {}
         self._clear_since: dict = {}
         self._start_blocked_key: str | None = None
         os.makedirs(mc.CONTROL_DIR, exist_ok=True)
@@ -316,14 +491,18 @@ class Runner:
     def opencode_active(self):
         return _opencode_check()
 
-    def ollama_busy(self):
-        return _ollama_busy_check()
+    def ollama_busy(self, job_id=None):
+        return _ollama_busy_check(job_id=job_id or self.cur, teacher_cache=self._teacher_cache)
 
     def heavy_cpu_active(self, job_pgid, job_type):
         return _heavy_cpu_check(job_pgid, job_type, self._heavy_state)
 
-    def active_triggers(self, job_type, job_pgid=None):
-        return _active_triggers(job_type, job_pgid, self._swap_state, self._heavy_state)
+    def active_triggers_detail(self, job_type, job_pgid=None, job_id=None):
+        return _active_triggers_detail(job_type, job_pgid, self._swap_state, self._heavy_state,
+                                       job_id=job_id or self.cur, teacher_cache=self._teacher_cache)
+
+    def active_triggers(self, job_type, job_pgid=None, job_id=None):
+        return self.active_triggers_detail(job_type, job_pgid, job_id=job_id)[0]
 
     # ---------------------------------------------------------- process control
     def start(self, jid, meta):
@@ -346,7 +525,12 @@ class Runner:
                                      cwd=rd, env=env, start_new_session=True)
         log.close()
         self.cur, self.stop_reason, self.cur_type = jid, None, meta["type"]
-        self._last_auto_check = 0.0
+        # First auto-pause check only after the start grace: seed the throttle
+        # with now (check_auto_pause also enforces _job_started_at explicitly).
+        self._job_started_at = time.time()
+        self._last_auto_check = self._job_started_at
+        self._ollama_busy_streak = 0
+        self._teacher_cache.pop(jid, None)
         self._clear_since.pop(jid, None)
         self._start_blocked_key = None
         write_status(jid, status="running", pid=self.proc.pid, attempts=attempt,
@@ -570,7 +754,7 @@ class Runner:
             if jid not in candidates:
                 continue
             now = time.time()
-            if self.active_triggers(meta.get("type"), None):
+            if self.active_triggers(meta.get("type"), None, job_id=jid):
                 self._clear_since.pop(jid, None)
                 continue
             if jid not in self._clear_since:
@@ -588,6 +772,10 @@ class Runner:
         if not self.proc or self.stop_reason or not self.cur:
             return
         now = time.time()
+        # Start grace: a fresh job (e.g. loading its teacher) must not be
+        # checked until AUTO_PAUSE_START_GRACE_SEC after it started.
+        if self._job_started_at and now - self._job_started_at < AUTO_PAUSE_START_GRACE_SEC:
+            return
         if now - self._last_auto_check < AUTO_PAUSE_CHECK_SEC:
             return
         self._last_auto_check = now
@@ -599,13 +787,33 @@ class Runner:
             job_pgid = os.getpgid(self.proc.pid)
         except Exception:  # noqa: BLE001
             job_pgid = self.proc.pid
-        triggers = self.active_triggers(job_type, job_pgid)
+        triggers, ollama_offenders = self.active_triggers_detail(job_type, job_pgid)
         if not triggers:
+            self._ollama_busy_streak = 0
             return
+        if set(triggers) == {"ollama_busy"}:
+            # Debounce: one busy sample may be transient (teacher load, a
+            # brief other-model run); require consecutive samples.
+            self._ollama_busy_streak += 1
+            if self._ollama_busy_streak < OLLAMA_BUSY_REQUIRED_SAMPLES:
+                mc.log(f"ollama_busy for job {self.cur}: sample "
+                       f"{self._ollama_busy_streak}/{OLLAMA_BUSY_REQUIRED_SAMPLES}, "
+                       f"waiting for confirmation before auto-pause")
+                return
+        else:
+            # Any other trigger pauses immediately; ollama_busy alongside
+            # one does not need its own confirmation.
+            self._ollama_busy_streak = 0
         joined = ", ".join(triggers)
         self._clear_since.pop(self.cur, None)
         write_status(self.cur, auto_paused=True, auto_pause_reason=joined)
-        mc.log(f"Auto-pausing job {self.cur}: {joined}")
+        detail = ""
+        if ollama_offenders:
+            detail = " (" + ", ".join(
+                f"{o['model']} at {o['cpu']:.1f}% CPU" if o["cpu"] is not None
+                else f"{o['model']} at unknown CPU" for o in ollama_offenders) + ")"
+        mc.log(f"Auto-pausing job {self.cur}: {joined}{detail}")
+        self._ollama_busy_streak = 0
         self.signal_stop("pause")
 
     # Alias matching the watcher description.
@@ -633,7 +841,7 @@ class Runner:
         if not os.path.exists(meta.get("inputFile", "")):
             write_status(jid, status="failed", error="Input file is missing", completed_at=mc.now_iso())
             return
-        triggers = self.active_triggers(meta.get("type"), None)
+        triggers = self.active_triggers(meta.get("type"), None, job_id=jid)
         if triggers:
             if self._start_blocked_key != jid:
                 mc.log(f"Not starting job {jid}: triggers active: {', '.join(triggers)}")
