@@ -442,6 +442,12 @@
 		{:else if job.type === 'train' && gguf?.state === 'failed' && gguf.error}
 			<p class="mt-2 text-xs text-zinc-500">The Ollama download could not be built for this job: <span class="font-mono">{gguf.error.slice(0, 200)}</span></p>
 		{/if}
+		{#if gguf?.modelName}
+			<p class="mt-2 text-sm text-zinc-400">
+				<span class="font-mono text-zinc-200">{gguf.modelName}</span> is also available immediately through the API at
+				<a class="underline" href="https://ai.valleychristianai.com" target="_blank" rel="noreferrer">ai.valleychristianai.com</a>.
+			</p>
+		{/if}
 		{#if advancedArtifacts.length}
 			<details class="mt-4">
 				<summary class="cursor-pointer text-sm text-zinc-300">Advanced files ({advancedArtifacts.length})</summary>
