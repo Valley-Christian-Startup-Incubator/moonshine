@@ -32,6 +32,27 @@
 	let jobConfirmed = $state(false);
 	const canDeleteJob = (j: AdminJob) => ['completed', 'failed', 'cancelled'].includes(j.status) && !j.pending;
 
+	let pausing = $state<string | null>(null);
+	async function pauseJob(j: AdminJob) {
+		if (pausing) return;
+		pausing = j.id;
+		try {
+			const res = await fetch('/admin/pause-job', {
+				method: 'POST',
+				headers: { 'Content-Type': 'application/json' },
+				body: JSON.stringify({ id: j.id })
+			});
+			const d = await res.json();
+			if (!res.ok || !d.ok) throw new Error(d.error ?? 'Pause failed');
+			pushToast(`Pausing job ${j.id}.`, 'success');
+			await invalidateAll();
+		} catch (e) {
+			pushToast(e instanceof Error ? e.message : String(e), 'error');
+		} finally {
+			pausing = null;
+		}
+	}
+
 	let toggling = $state<string | null>(null);
 	async function toggleAccess(s: AdminStudent) {
 		if (toggling) return;
@@ -285,6 +306,9 @@
 					<td class="px-4 py-2 text-zinc-400">{j.status}{j.pending ? ` (${j.pending}…)` : ''}</td>
 					<td class="px-4 py-2 text-zinc-400">{new Date(j.submittedAt).toLocaleString()}</td>
 					<td class="px-4 py-2 text-right">
+						{#if j.status === 'running' && !j.pending}
+							<button class="btn-secondary px-2 py-1 text-xs mr-2" disabled={pausing !== null} onclick={() => pauseJob(j)} aria-label="Admin pause job {j.id}">{pausing === j.id ? 'Pausing…' : 'Pause'}</button>
+						{/if}
 						{#if canDeleteJob(j)}
 							<button class="btn-danger px-2 py-1 text-xs" onclick={() => openJobDelete(j)} aria-label="Admin delete job {j.id}">Delete</button>
 						{:else}
